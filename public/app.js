@@ -31,6 +31,20 @@ const MAX_GAP_T = 180e3, MAX_GAP_D = 1500;
 const TRIP_GAP = 10 * 60e3;
 const COS_HEADING = Math.cos(40 * Math.PI / 180);
 
+// Zu Fuss vs. Fahrzeug
+const FAST_V = 4.0;      // m/s – über ~30 s gemittelt schneller = Fahrzeug (Auto, Töff, Velo)
+const STILL_V = 0.45;    // m/s – langsamer = Stillstand / GPS-Zittern
+const WALK_STEP = 20;    // m – beim Gehen nur Punkte mit so viel Abstand verwenden (gegen Zittern)
+const DRIVE_P = { minV: MIN_SPEED, maxV: MAX_SPEED, gapT: MAX_GAP_T, gapD: MAX_GAP_D };
+const WALK_P = { minV: 0.25, maxV: 6, gapT: 300e3, gapD: 600 };
+const PRM = [null, DRIVE_P, WALK_P];   // Modus 1 = Fahrzeug, 2 = zu Fuss
+
+// Welt-Erkundung: Raster mit ~50 m-Zellen; Strecke zählt nur in Zellen, in denen du noch nie warst
+const CELLM = 50;
+const ALG = 2;           // Version der Berechnung (für den Cache)
+
+const COL_DRIVE = '#00e5ff', COL_WALK = '#b6ff3b';
+
 // ───────────────────────── Zustand ─────────────────────────
 let cfg = loadCfg();
 let ROADS = null;        // Rohdaten
@@ -39,6 +53,9 @@ let CF = null;           // Float64Array: Zeitpunkt der ersten Befahrung je Stü
 let batches = [];        // gespeicherte Punkt-Pakete
 let P = emptyPoints();   // sortierte, deduplizierte Punkte
 let tags = {};           // Fahrt-Start → 'car' | 'moto'
+let MODE = new Uint8Array(0); // je Punkt: 0 = ignorieren, 1 = Fahrzeug, 2 = zu Fuss
+let CM = null;           // Uint8Array: je Stück Bits 1 = gefahren, 2 = gelaufen
+let WORLD = null;        // Welt-Erkundung (Zellen, Länder, Spuren)
 let map = null, geo = null, mapReady = false;
 let lastSync = 0;
 let explore = { excludeWays: new Set(), excludeNames: new Set(), origin: null };
@@ -55,7 +72,7 @@ function saveCfg() { try { localStorage.setItem('erkunder-cfg', JSON.stringify(c
 const nf1 = new Intl.NumberFormat('de-CH', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
 const nf0 = new Intl.NumberFormat('de-CH', { maximumFractionDigits: 0 });
 const km = m => (m >= 100000 ? nf0 : nf1).format(m / 1000);
-const pct = (a, b) => b > 0 ? nf1.format(100 * a / b) : '0,0';
+const pct = (a, b) => nf1.format(b > 0 ? 100 * a / b : 0);
 function dur(ms) {
   const m = Math.round(ms / 60000);
   return m < 60 ? `${m} Min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
@@ -144,6 +161,77 @@ function buildPoints(list) {
     out.t[n] = T[i]; out.lat[n] = LA[i]; out.lon[n] = LO[i]; out.acc[n] = AC[i]; out.spd[n] = SP[i];
   }
   return out;
+}
+
+// Erkennt für jeden Punkt, ob du zu Fuss oder im Fahrzeug unterwegs warst
+function classifyModes() {
+  const { t, lat, lon, acc, n } = P;
+  const mode = new Uint8Array(n);
+  const V = [];
+  for (let i = 0; i < n; i++) if (!(acc[i] > MAX_ACC)) V.push(i);
+  const m = V.length;
+  if (!m) return mode;
+  // Geschwindigkeit über ~30 s gemittelt: 0 = still, 1 = langsam, 2 = schnell; brk = neuer Abschnitt
+  const lab = new Uint8Array(m), brk = new Uint8Array(m);
+  brk[0] = 1;
+  let k0 = 0;
+  for (let j = 1; j < m; j++) {
+    const i = V[j], ip = V[j - 1], dt = t[i] - t[ip];
+    const d = haversine(lat[ip], lon[ip], lat[i], lon[i]);
+    if (dt > TRIP_GAP || d > 5000 || (dt > 0 && d / (dt / 1000) > MAX_SPEED)) { brk[j] = 1; k0 = j; continue; }
+    while (k0 < j - 1 && t[i] - t[V[k0 + 1]] >= 30e3) k0++;
+    const a = V[k0], wdt = (t[i] - t[a]) / 1000;
+    const v = wdt > 0 ? haversine(lat[a], lon[a], lat[i], lon[i]) / wdt : 0;
+    lab[j] = v >= FAST_V ? 2 : v >= STILL_V ? 1 : 0;
+  }
+  // Läufe gleicher Kategorie
+  const runs = [];
+  let sec = 0;
+  for (let j = 0; j < m; j++) {
+    if (brk[j]) sec++;
+    const r = runs[runs.length - 1];
+    if (r && !brk[j] && r.lab === lab[j]) r.b = j;
+    else runs.push({ lab: lab[j], a: j, b: j, sec, res: 0 });
+  }
+  const dur = r => t[V[r.b]] - t[V[r.a]];
+  // nächster bewegter Lauf in Richtung dir (kurze Stopps überspringen, lange Stopps/Brüche beenden die Suche)
+  const neighbour = (k, dir) => {
+    for (let q = k + dir; q >= 0 && q < runs.length; q += dir) {
+      const r = runs[q];
+      if (r.sec !== runs[k].sec) return null;
+      if (r.lab === 0) { if (dur(r) >= 90e3) return null; continue; }
+      return r;
+    }
+    return null;
+  };
+  for (let k = 0; k < runs.length; k++) {
+    const r = runs[k];
+    if (r.lab === 2) r.res = 1;
+    else if (r.lab === 1) {
+      const p = neighbour(k, -1), q = neighbour(k, 1);
+      const pf = p?.lab === 2, qf = q?.lab === 2;
+      // Stau zwischen zwei Fahrten oder kurzes Rangieren am Anfang/Ende einer Fahrt
+      r.res = (pf && qf && dur(r) < 5 * 60e3) || ((pf || qf) && dur(r) < 60e3) ? 1 : 2;
+    }
+  }
+  for (let k = 0; k < runs.length; k++) {
+    const r = runs[k];
+    if (r.lab !== 0) continue;
+    const p = runs[k - 1], q = runs[k + 1];
+    r.res = p && p.sec === r.sec && p.res ? p.res : q && q.sec === r.sec && q.lab !== 0 ? q.res : 0;
+  }
+  for (const r of runs) for (let j = r.a; j <= r.b; j++) mode[V[j]] = r.res;
+  // Beim Gehen nur Punkte mit genug Abstand (sonst zählt GPS-Zittern als Spaziergang)
+  let anchor = -1;
+  for (let j = 0; j < m; j++) {
+    const i = V[j];
+    if (mode[i] !== 2 || brk[j]) { anchor = mode[i] === 2 ? i : -1; continue; }
+    if (anchor < 0) { anchor = i; continue; }
+    const a = acc[i] > 0 ? acc[i] : 0;
+    if (haversine(lat[anchor], lon[anchor], lat[i], lon[i]) >= Math.max(WALK_STEP, 1.5 * a)) anchor = i;
+    else mode[i] = 0;
+  }
+  return mode;
 }
 
 // ───────────────────────── Strassennetz ─────────────────────────
@@ -276,30 +364,33 @@ function nearestSeg(x, y, hx, hy, r, wide) {
 // ───────────────────────── Abdeckung berechnen ─────────────────────────
 // Verarbeitet alle Punktpaare ab Zeitpunkt tFrom. Idempotent: CF = frühester Zeitpunkt.
 function processFrom(tFrom) {
-  const { t, lat, lon, acc, n } = P;
+  const { t, lat, lon, n } = P;
   let i = Number.isFinite(tFrom) ? lowerBound(t, n, tFrom) : 0;
-  if (i > 0) i--;
-  let newly = 0, prev = -1;
+  let prev = -1;
+  for (let k = i - 1; k >= 0; k--) if (MODE[k]) { prev = k; break; }
+  let newly = 0, bit = 1;
   const mark = (c, ts) => {
+    CM[c] |= bit;
     const cur = CF[c];
     if (cur === 0) { newly += R.chunkLen[c]; CF[c] = ts; }
     else if (ts < cur) CF[c] = ts;
   };
   for (; i < n; i++) {
-    if (acc[i] > MAX_ACC) continue;
-    if (prev >= 0) matchPair(t[prev], lat[prev], lon[prev], t[i], lat[i], lon[i], mark);
+    const m = MODE[i];
+    if (!m) continue;
+    if (prev >= 0) { bit = m; matchPair(t[prev], lat[prev], lon[prev], t[i], lat[i], lon[i], PRM[m], mark); }
     prev = i;
   }
   return newly;
 }
 
 // Ordnet die Strecke zwischen zwei GPS-Punkten den Strassenstücken zu
-function matchPair(t0, lat0, lon0, t1, lat1, lon1, mark) {
+function matchPair(t0, lat0, lon0, t1, lat1, lon1, p, mark) {
   const dt = t1 - t0;
   const ax = px(lon0), ay = py(lat0), bx = px(lon1), by = py(lat1);
   const d = Math.hypot(bx - ax, by - ay);
   const v = d / (dt / 1000);
-  if (!(dt > 0 && dt <= MAX_GAP_T && d <= MAX_GAP_D && v >= MIN_SPEED && v <= MAX_SPEED)) return;
+  if (!(dt > 0 && dt <= p.gapT && d <= p.gapD && v >= p.minV && v <= p.maxV)) return;
   const hx = (bx - ax) / d, hy = (by - ay) / d;
   const steps = Math.max(1, Math.ceil(d / STEP));
   for (let k = 0; k <= steps; k++) {
@@ -310,7 +401,7 @@ function matchPair(t0, lat0, lon0, t1, lat1, lon1, mark) {
 }
 
 async function saveCoverage() {
-  await idb.set('coverage', { version: R.version, n: P.n, cf: CF.buffer.slice(0) });
+  await idb.set('coverage', { version: R.version, alg: ALG, n: P.n, cf: CF.buffer.slice(0), cm: CM.buffer.slice(0) });
 }
 
 // ───────────────────────── Fahrten & Statistik ─────────────────────────
@@ -318,64 +409,91 @@ function computeTrips() {
   const { t, lat, lon, acc, spd, n } = P;
   const trips = [];
   let cur = null, prev = -1, ref = -1;
-  const close = () => { if (cur && cur.dist >= 500) trips.push(cur); };
+  const close = () => { if (cur && cur.dist >= (cur.mode === 2 ? 200 : 500)) trips.push(cur); cur = null; };
   for (let i = 0; i < n; i++) {
-    if (acc[i] > MAX_ACC) continue;
-    if (prev < 0 || t[i] - t[prev] > TRIP_GAP) {
+    const m = MODE[i];
+    if (!m) continue;
+    if (!cur || t[i] - t[prev] > TRIP_GAP || m !== cur.mode) {
       close();
-      cur = { start: t[i], end: t[i], dist: 0, moving: 0, maxSpd: 0, maxCalc: 0, newLen: 0 };
+      cur = { mode: m, start: t[i], end: t[i], dist: 0, moving: 0, maxSpd: 0, maxCalc: 0, newLen: 0 };
       ref = i;
     } else {
-      const dt = t[i] - t[prev];
-      const d = Math.hypot(px(lon[i]) - px(lon[prev]), py(lat[i]) - py(lat[prev]));
+      const p = PRM[m], dt = t[i] - t[prev];
+      const d = haversine(lat[prev], lon[prev], lat[i], lon[i]);
       const v = d / (dt / 1000);
-      if (dt > 0 && v >= MIN_SPEED && v <= MAX_SPEED) {
-        cur.dist += d; cur.moving += dt;
-      }
+      if (dt > 0 && v >= p.minV && v <= p.maxV) { cur.dist += d; cur.moving += dt; }
       cur.end = t[i];
       // Geschwindigkeit über mind. 5 s gemittelt (für GPX ohne Geschwindigkeitsangabe)
       const rdt = t[i] - t[ref];
-      if (rdt >= 5000) {
-        const rv = Math.hypot(px(lon[i]) - px(lon[ref]), py(lat[i]) - py(lat[ref])) / (rdt / 1000);
+      if (m === 1 && rdt >= 5000) {
+        const rv = haversine(lat[ref], lon[ref], lat[i], lon[i]) / (rdt / 1000);
         if (rdt <= 60000 && rv <= MAX_SPEED && rv > cur.maxCalc) cur.maxCalc = rv;
         ref = i;
       }
     }
-    if (spd[i] > 0 && spd[i] < MAX_SPEED && !(acc[i] > 25) && spd[i] > cur.maxSpd) cur.maxSpd = spd[i];
+    if (m === 1 && spd[i] > 0 && spd[i] < MAX_SPEED && !(acc[i] > 25) && spd[i] > cur.maxSpd) cur.maxSpd = spd[i];
     prev = i;
   }
   close();
   for (const tr of trips) tr.top = tr.maxSpd > 0 ? tr.maxSpd : tr.maxCalc;
-  // Neu erkundete Strecke je Fahrt
-  const starts = trips.map(tr => tr.start);
-  for (let c = 0; c < R.C; c++) {
-    const f = CF[c];
-    if (!f) continue;
-    const k = lowerBound(starts, starts.length, f + 1) - 1;
-    if (k >= 0 && f <= trips[k].end + 1000) trips[k].newLen += R.chunkLen[c];
-  }
+  // Neu erkundete Strecke je Fahrt (weltweit, aus den Rasterzellen)
+  for (const tr of trips) tr.newLen = sumNew(tr.start - 1000, tr.end + 1000);
   return trips;
 }
 
+// Fahrzeug einer Fahrt (Schlüssel = Startzeit; tolerant falls sich die Fahrtgrenzen verschoben haben)
+function tagKeys(tr) { return Object.keys(tags).filter(k => +k >= tr.start && +k <= tr.end); }
+function tagFor(tr) { return tags[tr.start] || tags[tagKeys(tr)[0]] || null; }
+
 function coverageStats() {
   const classDriven = new Float64Array(R.classLen.length);
-  let driven = 0, drivenOuter = 0, drivenWeek = 0, drivenMonth = 0;
-  const now = Date.now(), weekAgo = now - 7 * 864e5, monthAgo = now - 30 * 864e5;
-  // Wochen-Balken (letzte 12 Wochen, ab Montag)
-  const monday = new Date(); monday.setHours(0, 0, 0, 0); monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-  const weeks = new Float64Array(12);
-  const w0 = monday.getTime() - 11 * 7 * 864e5;
+  let driven = 0, drivenOuter = 0, drivenWeek = 0, walked = 0;
+  const weekAgo = Date.now() - 7 * 864e5;
   for (let c = 0; c < R.C; c++) {
     const f = CF[c];
     if (!f) continue;
     const L = R.chunkLen[c];
     const w = R.chunkWay[c];
-    if (R.wayZH[w]) { driven += L; classDriven[R.wayClass[w]] += L; } else drivenOuter += L;
-    if (f >= weekAgo) drivenWeek += L;
-    if (f >= monthAgo) drivenMonth += L;
-    if (f >= w0) weeks[Math.min(11, Math.floor((f - w0) / (7 * 864e5)))] += L;
+    if (R.wayZH[w]) {
+      driven += L; classDriven[R.wayClass[w]] += L;
+      if (f >= weekAgo) drivenWeek += L;
+      if (CM[c] === 2) walked += L;
+    } else drivenOuter += L;
   }
-  return { driven, drivenOuter, drivenWeek, drivenMonth, classDriven, weeks, w0 };
+  return { driven, drivenOuter, drivenWeek, walked, classDriven };
+}
+
+// Welt-Statistik aus den Rasterzellen
+function worldStats() {
+  const W = WORLD || { total: 0, byMode: [0, 0, 0], newT: [], newL: [], countries: [] };
+  const nt = W.newT, N = nt.length, now = Date.now();
+  const since = ms => sumNew(now - ms, Infinity);
+  const monday = new Date(); monday.setHours(0, 0, 0, 0); monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  const w0 = monday.getTime() - 11 * 7 * 864e5;
+  const weeks = new Float64Array(12);
+  for (let k = lowerBound(nt, N, w0); k < N; k++) weeks[Math.min(11, Math.floor((nt[k] - w0) / (7 * 864e5)))] += W.newL[k];
+  return { total: W.total, drive: W.byMode[1], walk: W.byMode[2],
+    week: since(7 * 864e5), month: since(30 * 864e5), weeks, w0, countries: W.countries.length };
+}
+
+// Neu erkundete Meter im Zeitraum [a, b)
+function sumNew(a, b) {
+  if (!WORLD) return 0;
+  const nt = WORLD.newT, N = nt.length;
+  let s = 0;
+  for (let k = lowerBound(nt, N, a), e = b === Infinity ? N : lowerBound(nt, N, b); k < e; k++) s += WORLD.newL[k];
+  return s;
+}
+
+// Level nach erkundeten km (Level L ab 2·(L-1)² km)
+const RANKS = [[1, 'Frischling'], [4, 'Pendler'], [8, 'Pfadfinder'], [14, 'Entdecker'], [22, 'Kartograf'],
+  [32, 'Weltenbummler'], [45, 'Legende'], [60, 'Navi-Gott']];
+function level(m) {
+  const k = m / 1000, L = Math.floor(Math.sqrt(k / 2)) + 1;
+  const lo = 2 * (L - 1) ** 2, hi = 2 * L ** 2;
+  let rank = RANKS[0][1];
+  for (const [l, r] of RANKS) if (L >= l) rank = r;
+  return { L, frac: (k - lo) / (hi - lo), rank, next: hi - k };
 }
 
 // ───────────────────────── Karte ─────────────────────────
@@ -415,9 +533,9 @@ async function initMap() {
     layout: { 'line-cap': 'round', 'line-join': 'round', visibility: 'none' },
     paint: { 'line-color': '#6f7a8c', 'line-opacity': 0.55,
       'line-width': wc(0.3, 0.9, 2.2, 6) } }, before);
-  const col = '#00e5ff';
+  const col = ['match', ['get', 'm'], 2, COL_WALK, COL_DRIVE];
   map.addLayer({ id: 'driven-glow', type: 'line', source: 'driven', layout: { 'line-cap': 'round', 'line-join': 'round' },
-    paint: { 'line-color': col, 'line-opacity': 0.3, 'line-blur': w(2, 3, 5, 8), 'line-width': w(3, 5, 11, 26) } }, before);
+    paint: { 'line-color': col, 'line-opacity': 0.35, 'line-blur': w(2, 3, 5, 8), 'line-width': w(3, 5, 11, 26) } }, before);
   map.addLayer({ id: 'driven', type: 'line', source: 'driven', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': col, 'line-width': w(0.9, 1.8, 3.6, 9) } }, before);
   map.addLayer({ id: 'target-line', type: 'line', source: 'target', filter: ['==', ['geometry-type'], 'LineString'],
@@ -429,9 +547,9 @@ async function initMap() {
   map.addSource('live', { type: 'geojson', data: empty() });
   for (const src of ['tracks', 'live']) {
     map.addLayer({ id: `${src}-glow`, type: 'line', source: src, layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#00e5ff', 'line-opacity': 0.3, 'line-blur': w(2, 3, 5, 8), 'line-width': w(3, 5, 11, 26) } }, 'driven-glow');
+      paint: { 'line-color': col, 'line-opacity': 0.35, 'line-blur': w(2, 3, 5, 8), 'line-width': w(3, 5, 11, 26) } }, 'driven-glow');
     map.addLayer({ id: src, type: 'line', source: src, layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': '#00e5ff', 'line-width': w(1.2, 2, 3.6, 9) } }, 'driven-glow');
+      paint: { 'line-color': col, 'line-width': w(1.2, 2, 3.6, 9) } }, 'driven-glow');
   }
   map.addSource('route', { type: 'geojson', data: empty() });
   map.addLayer({ id: 'route-casing', type: 'line', source: 'route', filter: ['==', ['geometry-type'], 'LineString'],
@@ -463,24 +581,24 @@ function renderDriven() {
   const recent = Date.now() - 7 * 864e5;
   for (let w = 0; w < R.W; w++) {
     const c0 = R.wayChunk0[w], c1 = R.wayChunk0[w + 1];
-    let runStart = -1, runRecent = false;
+    let runStart = -1, runKey = 0;
     for (let c = c0; c <= c1; c++) {
       const on = c < c1 && CF[c] > 0;
-      const rec = on && CF[c] >= recent;
-      if (runStart >= 0 && (!on || rec !== runRecent)) {
-        feats.push(chunkLine(runStart, c, runRecent));
+      const key = on ? (CF[c] >= recent ? 4 : 0) | (CM[c] & 1 ? 1 : 2) : 0;
+      if (runStart >= 0 && (!on || key !== runKey)) {
+        feats.push(chunkLine(runStart, c, runKey & 4, runKey & 3));
         runStart = -1;
       }
-      if (on && runStart < 0) { runStart = c; runRecent = rec; }
+      if (on && runStart < 0) { runStart = c; runKey = key; }
     }
   }
   map.getSource('driven').setData({ type: 'FeatureCollection', features: feats });
 }
-function chunkLine(cFrom, cTo, recent) {
+function chunkLine(cFrom, cTo, recent, m = 1) {
   const s0 = R.chunkSeg0[cFrom], s1 = R.chunkSeg0[cTo];
   const coords = [[ux(R.SAX[s0]), uy(R.SAY[s0])]];
   for (let s = s0; s < s1; s++) coords.push([ux(R.SBX[s]), uy(R.SBY[s])]);
-  return { type: 'Feature', properties: { r: recent }, geometry: { type: 'LineString', coordinates: coords } };
+  return { type: 'Feature', properties: { r: !!recent, m }, geometry: { type: 'LineString', coordinates: coords } };
 }
 
 function onMapClick(e) {
@@ -492,7 +610,8 @@ function onMapClick(e) {
     const c = R.segChunk[s], w = R.chunkWay[c];
     const name = R.names[R.wayName[w]] || CLASS_LABEL[R.wayClass[w]];
     const f = CF[c];
-    const status = f ? `<span class="ok">Erkundet am ${new Date(f).toLocaleDateString('de-CH')}</span>` : '<span style="color:#ffb300">Noch nicht erkundet</span>';
+    const how = CM[c] & 1 ? (CM[c] & 2 ? '🚗🚶' : '🚗') : '🚶';
+    const status = f ? `<span class="ok">${how} Erkundet am ${new Date(f).toLocaleDateString('de-CH')}</span>` : '<span style="color:#ffb300">Noch nicht erkundet</span>';
     dest = [uy((R.SAY[s] + R.SBY[s]) / 2), ux((R.SAX[s] + R.SBX[s]) / 2)];
     html = `<b>${esc(name)}</b><br><span style="color:#8a93a3">${CLASS_LABEL[R.wayClass[w]]}</span><br>${status}`;
   } else {
@@ -534,63 +653,92 @@ function countryAt(lon, lat, hint) {
 }
 const flag = c => c && c.length === 2 ? String.fromCodePoint(...[...c.toUpperCase()].map(ch => 0x1F1A5 + ch.charCodeAt(0))) : '🏳️';
 
-// Linien der GPS-Spuren ausserhalb des Strassendaten-Gebiets + km pro Land
-function computeTracks() {
-  const { t, lat, lon, acc, n } = P;
-  const lines = [], countries = new Map();
-  let line = null, lastAdded = null, prev = -1, trip = 0, cHint = null, cAcc = 1e9, curC = null;
+// Rasterzelle (~50 m) eines Punkts – Längenmass je Breitenband, damit die Zellen überall etwa gleich gross sind
+function worldCell(lat, lon) {
+  const yi = Math.floor(lat * 111320 / CELLM);
+  const c = Math.cos(((yi + 0.5) * CELLM / 111320) * Math.PI / 180);
+  const xi = Math.floor(lon * 111320 * Math.max(0.01, c) / CELLM);
+  return (yi + 300000) * 2e6 + (xi + 1e6);
+}
+// Läuft die Strecke in kleinen Schritten ab; cb(t, m) für Meter in bisher unbesuchten Zellen.
+// st = { seen: Set, cur: Zelle, die gerade zum ersten Mal durchquert wird }
+function walkCells(st, t0, lat0, lon0, t1, lat1, lon1, d, cb) {
+  const steps = Math.max(1, Math.ceil(d / (CELLM * 0.3))), len = d / steps;
+  for (let k = 1; k <= steps; k++) {
+    const f = k / steps, key = worldCell(lat0 + (lat1 - lat0) * f, lon0 + (lon1 - lon0) * f);
+    if (!st.seen.has(key)) { st.seen.add(key); st.cur = key; cb(t0 + (t1 - t0) * f, len); }
+    else if (key === st.cur) cb(t0 + (t1 - t0) * f, len);
+    else st.cur = -1;
+  }
+}
+
+// Welt: einmalig besuchte Zellen (= erkundete km), Länder, Spuren für die Karte
+function computeWorld() {
+  const { t, lat, lon, n } = P;
+  const lines = [], countries = new Map(), cells = { seen: new Set(), cur: -1 }, newT = [], newL = [], byMode = [0, 0, 0];
+  let total = 0;
+  let line = null, lastAdded = null, prev = -1, trip = 0, prevMode = 0, cHint = null, cAcc = 1e9, curC = null, ce = null;
   let x0 = 180, y0 = 90, x1 = -180, y1 = -90;
-  const endLine = () => { if (line && line.length > 1) lines.push(line); line = null; lastAdded = null; };
+  const endLine = () => { if (line && line.c.length > 1) lines.push(line); line = null; lastAdded = null; };
   for (let i = 0; i < n; i++) {
-    if (acc[i] > MAX_ACC) continue;
-    if (lon[i] < x0) x0 = lon[i]; if (lon[i] > x1) x1 = lon[i]; if (lat[i] < y0) y0 = lat[i]; if (lat[i] > y1) y1 = lat[i];
+    const m = MODE[i];
+    if (!m) continue;
     if (prev >= 0) {
-      const dt = t[i] - t[prev];
-      if (dt > TRIP_GAP) trip++;
+      const dt = t[i] - t[prev], p = PRM[m];
+      if (dt > TRIP_GAP || m !== prevMode) trip++;
       const d = haversine(lat[prev], lon[prev], lat[i], lon[i]);
       const v = d / (dt / 1000);
-      const moving = dt > 0 && dt <= 5 * 60e3 && d <= 5000 && v >= MIN_SPEED && v <= MAX_SPEED;
+      const moving = dt > 0 && dt <= Math.max(p.gapT, 5 * 60e3) && d <= Math.max(p.gapD, 5000) && v >= p.minV && v <= p.maxV;
       if (moving) {
+        if (lon[i] < x0) x0 = lon[i]; if (lon[i] > x1) x1 = lon[i]; if (lat[i] < y0) y0 = lat[i]; if (lat[i] > y1) y1 = lat[i];
         cAcc += d;
-        if (cAcc >= 500 || !curC) { curC = countryAt(lon[i], lat[i], cHint) || curC; cHint = curC; cAcc = 0; }
-        if (curC) {
-          let e = countries.get(curC.c || curC.n);
-          if (!e) countries.set(curC.c || curC.n, e = { name: curC.n, code: curC.c, dist: 0, trips: new Set() });
-          e.dist += d; e.trips.add(trip);
+        if (cAcc >= 500 || !curC) {
+          curC = countryAt(lon[i], lat[i], cHint) || curC; cHint = curC; cAcc = 0;
+          ce = null;
+          if (curC) {
+            ce = countries.get(curC.c || curC.n);
+            if (!ce) countries.set(curC.c || curC.n, ce = { name: curC.n, code: curC.c, dist: 0, explored: 0, walk: 0, drive: 0, trips: new Set() });
+          }
         }
-        const outside = !(inRoadArea(lon[prev], lat[prev]) && inRoadArea(lon[i], lat[i]));
-        if (outside) {
-          if (!line) { line = [[lon[prev], lat[prev]]]; lastAdded = prev; }
-          if (haversine(lat[lastAdded], lon[lastAdded], lat[i], lon[i]) >= 25) { line.push([lon[i], lat[i]]); lastAdded = i; }
+        if (ce) { ce.dist += d; ce[m === 2 ? 'walk' : 'drive'] += d; ce.trips.add(trip); }
+        walkCells(cells, t[prev], lat[prev], lon[prev], t[i], lat[i], lon[i], d, (ts, L) => { newT.push(ts); newL.push(L); byMode[m] += L; total += L; if (ce) ce.explored += L; });
+        // Spur zeichnen: Spaziergänge überall, Fahrten ausserhalb des Strassennetzes
+        const show = m === 2 || !(R && inRoadArea(lon[prev], lat[prev]) && inRoadArea(lon[i], lat[i]));
+        if (show) {
+          if (line && line.m !== m) endLine();
+          if (!line) { line = { m, c: [[lon[prev], lat[prev]]] }; lastAdded = prev; }
+          if (haversine(lat[lastAdded], lon[lastAdded], lat[i], lon[i]) >= (m === 2 ? 10 : 25)) { line.c.push([lon[i], lat[i]]); lastAdded = i; }
         } else endLine();
-      } else if (!(dt > 0 && dt <= 5 * 60e3 && d <= 5000)) { endLine(); curC = null; }
+      } else { cells.cur = -1; if (!(dt > 0 && dt <= 5 * 60e3 && d <= 5000)) { endLine(); curC = null; ce = null; } }
     }
-    prev = i;
+    prev = i; prevMode = m;
   }
   endLine();
-  return { lines, countries: [...countries.values()].sort((a, b) => b.dist - a.dist), bounds: n ? [[x0, y0], [x1, y1]] : null };
+  // newT ist zeitlich sortiert (Punkte sind sortiert) → Binärsuche möglich
+  return { lines, cells, newT, newL, byMode, total,
+    countries: [...countries.values()].sort((a, b) => b.explored - a.explored || b.dist - a.dist),
+    bounds: x1 >= x0 ? [[x0, y0], [x1, y1]] : null };
 }
 function haversine(lat1, lon1, lat2, lon2) {
   const r = Math.PI / 180, dLat = (lat2 - lat1) * r, dLon = (lon2 - lon1) * r;
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2;
   return 12742018 * Math.asin(Math.sqrt(a));
 }
-let TRACKS = null;
 function renderTracks() {
-  TRACKS = computeTracks();
+  WORLD = computeWorld();
   if (!mapReady) return;
-  map.getSource('tracks').setData({ type: 'FeatureCollection', features: TRACKS.lines.map(c => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: c } })) });
+  map.getSource('tracks').setData({ type: 'FeatureCollection', features: WORLD.lines.map(l => ({ type: 'Feature', properties: { m: l.m }, geometry: { type: 'LineString', coordinates: l.c } })) });
 }
 function renderLive() {
   if (!mapReady) return;
   const b = drive.buf, c = [];
   if (b) for (let i = 0; i < b.t.length; i++) c.push([b.lon[i], b.lat[i]]);
-  map.getSource('live').setData(c.length > 1 ? { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: c } } : empty());
+  map.getSource('live').setData(c.length > 1 ? { type: 'Feature', properties: { m: drive.mode || 1 }, geometry: { type: 'LineString', coordinates: c } } : empty());
 }
 function showAllTrips() {
-  if (!TRACKS?.bounds) { toast('Noch keine Fahrten'); return; }
+  if (!WORLD?.bounds) { toast('Noch keine Fahrten'); return; }
   document.querySelectorAll('.sheet').forEach(s => s.classList.add('hidden'));
-  map.fitBounds(TRACKS.bounds, { padding: { top: 140, bottom: 120, left: 40, right: 40 }, maxZoom: 14, duration: 900 });
+  map.fitBounds(WORLD.bounds, { padding: { top: 210, bottom: 120, left: 40, right: 40 }, maxZoom: 14, duration: 900 });
 }
 
 // ───────────────────────── Erkunden ─────────────────────────
@@ -660,7 +808,7 @@ async function startExplore(next) {
 
   const b = new maplibregl.LngLatBounds(explore.origin, explore.origin);
   for (const p of line.geometry.coordinates) b.extend(p);
-  map.fitBounds(b, { padding: { top: 140, bottom: 240, left: 50, right: 50 }, maxZoom: 16, duration: 900 });
+  map.fitBounds(b, { padding: { top: 210, bottom: 240, left: 50, right: 50 }, maxZoom: 16, duration: 900 });
 
   $('exKicker').textContent = `Unerkundet · ${CLASS_LABEL[R.wayClass[t.w]]}`;
   $('exTitle').textContent = name || 'Strasse ohne Namen';
@@ -949,7 +1097,7 @@ async function runPlanner() {
   ] });
   const b = new maplibregl.LngLatBounds(start, start);
   for (const p of r.coords) b.extend(p);
-  map.fitBounds(b, { padding: { top: 140, bottom: 260, left: 40, right: 40 }, duration: 900 });
+  map.fitBounds(b, { padding: { top: 210, bottom: 260, left: 40, right: 40 }, duration: 900 });
   showRouteResult();
 }
 function showRouteResult() {
@@ -989,12 +1137,12 @@ function bindRouteUi() {
 }
 
 // ───────────────────────── Fahrmodus ─────────────────────────
-const drive = { on: false, watch: null, wake: null, last: null, buf: null, newLen: 0, followPause: 0, lastRender: 0, lastNameT: 0, speed: null };
+const drive = { on: false, watch: null, wake: null, last: null, anchor: null, buf: null, newLen: 0, followPause: 0, lastRender: 0, lastNameT: 0, speed: null, vEma: null, mode: 1 };
 
 async function startDrive() {
   if (!R || !mapReady || drive.on) return;
   if (!navigator.geolocation) { toast('Kein GPS verfügbar'); return; }
-  Object.assign(drive, { on: true, last: null, buf: { t: [], lat: [], lon: [], acc: [], spd: [] }, newLen: 0, followPause: 0, speed: null });
+  Object.assign(drive, { on: true, last: null, anchor: null, buf: { t: [], lat: [], lon: [], acc: [], spd: [] }, newLen: 0, followPause: 0, speed: null, vEma: null, mode: 1 });
   $('exploreCard').classList.add('hidden');
   document.body.classList.add('driving');
   updateDriveBar();
@@ -1023,19 +1171,32 @@ function onDrivePos(pos) {
   if (!(acc > MAX_ACC)) {
     const b = drive.buf;
     b.t.push(t); b.lat.push(lat); b.lon.push(lon); b.acc.push(acc ?? null); b.spd.push(drive.speed);
-    if (drive.last && t > drive.last.t) {
-      let gained = 0, firstNew = -1;
-      matchPair(drive.last.t, drive.last.lat, drive.last.lon, t, lat, lon, (ci, ts) => {
+    // zu Fuss oder Fahrzeug? (geglättete Geschwindigkeit)
+    const sp = drive.speed ?? 0;
+    drive.vEma = drive.vEma == null ? sp : drive.vEma * 0.8 + sp * 0.2;
+    const m = drive.vEma >= FAST_V ? 1 : 2;
+    drive.mode = m;
+    let from = null;
+    if (m === 1) { if (drive.last && t > drive.last.t) from = drive.last; drive.anchor = { t, lat, lon }; }
+    else if (!drive.anchor) drive.anchor = { t, lat, lon };
+    else if (haversine(drive.anchor.lat, drive.anchor.lon, lat, lon) >= Math.max(WALK_STEP, 1.5 * (acc || 0))) { from = drive.anchor; drive.anchor = { t, lat, lon }; }
+    if (from && t > from.t) {
+      let gained = 0, firstNew = -1, cells = 0;
+      matchPair(from.t, from.lat, from.lon, t, lat, lon, PRM[m], (ci, ts) => {
+        CM[ci] |= m;
         if (CF[ci] === 0) { CF[ci] = ts; gained += R.chunkLen[ci]; if (firstNew < 0) firstNew = ci; }
         else if (ts < CF[ci]) CF[ci] = ts;
       });
-      if (gained) {
-        drive.newLen += gained;
-        const now = Date.now();
-        if (now - drive.lastRender > 3000) { drive.lastRender = now; renderDriven(); renderHud(); }
-        const name = R.names[R.wayName[R.chunkWay[firstNew]]];
-        if (name && now - drive.lastNameT > 5000) { drive.lastNameT = now; toast(`✦ Neu: ${name}`, 2500); }
-      }
+      // Welt-Zellen (zählt überall, nicht nur in Zürich)
+      const d = haversine(from.lat, from.lon, lat, lon), v = d / ((t - from.t) / 1000), p = PRM[m];
+      if (WORLD && v >= p.minV && v <= p.maxV && d <= Math.max(p.gapD, 5000)) {
+        walkCells(WORLD.cells, from.t, from.lat, from.lon, t, lat, lon, d, (ts, L) => { WORLD.newT.push(ts); WORLD.newL.push(L); WORLD.byMode[m] += L; WORLD.total += L; cells += L; });
+      } else if (WORLD) WORLD.cells.cur = -1;
+      drive.newLen += cells;
+      const now = Date.now();
+      if ((gained || cells) && now - drive.lastRender > 3000) { drive.lastRender = now; if (gained) renderDriven(); renderHud(); }
+      const name = firstNew >= 0 && R.names[R.wayName[R.chunkWay[firstNew]]];
+      if (name && now - drive.lastNameT > 5000) { drive.lastNameT = now; toast(`✦ Neu: ${name}`, 2500); }
     }
     drive.last = { t, lat, lon };
     if (Date.now() - (drive.lastLive || 0) > 3000) { drive.lastLive = Date.now(); renderLive(); }
@@ -1049,6 +1210,7 @@ function onDriveErr(e) {
 
 function updateDriveBar() {
   $('drvSpeed').textContent = drive.speed == null ? '–' : nf0.format(drive.speed * 3.6);
+  $('drvMode').textContent = drive.mode === 2 ? '🚶 km/h' : '🚗 km/h';
   $('drvNew').textContent = km(drive.newLen);
 }
 
@@ -1064,60 +1226,89 @@ async function stopDrive() {
     await idb.addBatch(drive.buf);
     batches.push(drive.buf);
     P = buildPoints(batches);
+    MODE = classifyModes();
   }
   await saveCoverage();
   drive.buf = null; renderLive();
   renderDriven(); renderTracks(); renderHud(); renderDataInfo();
-  toast(`Fahrmodus beendet · +${km(drive.newLen)} km neu`, 4000);
+  toast(`Live beendet · +${km(drive.newLen)} km neu erkundet`, 4000);
   if (route) showRouteResult();
 }
 
 // ───────────────────────── HUD & Statistik ─────────────────────────
 function renderHud() {
-  const st = coverageStats();
+  const st = coverageStats(), ws = worldStats(), lv = level(ws.total);
+  $('hudKm').textContent = km(ws.total);
+  $('hudLvl').textContent = `LVL ${lv.L}`;
+  $('hudRank').textContent = lv.rank;
+  $('hudXp').style.width = `${Math.min(100, 100 * lv.frac)}%`;
+  $('hudCountries').textContent = nf0.format(ws.countries);
+  $('hudDrive').textContent = km(ws.drive);
+  $('hudWalk').textContent = km(ws.walk);
   $('hudPct').textContent = `${pct(st.driven, R.totalLen)} %`;
   $('hudBar').style.width = `${Math.min(100, 100 * st.driven / R.totalLen)}%`;
-  const syncTxt = cfg.url ? (lastSync ? ` · Sync ${ago(lastSync)}` : ' · nicht synchronisiert') : ' · Empfänger nicht eingerichtet';
-  $('hudSub').textContent = `${km(st.driven)} von ${km(R.totalLen)} km · +${km(st.drivenWeek)} km diese Woche${syncTxt}`;
+  const syncTxt = cfg.url ? (lastSync ? `Sync ${ago(lastSync)}` : 'nicht synchronisiert') : 'Empfänger nicht eingerichtet';
+  $('hudSub').textContent = `+${km(ws.week)} km diese Woche · ${syncTxt}`;
   return st;
 }
 
 function renderStats() {
-  const st = coverageStats();
+  const st = coverageStats(), ws = worldStats(), lv = level(ws.total);
   const trips = computeTrips();
-  let dist = 0, moving = 0, top = 0, longest = 0, car = 0, moto = 0;
+  let dist = 0, walkDist = 0, moving = 0, walkTime = 0, top = 0, longest = 0, car = 0, moto = 0, nDrive = 0, nWalk = 0;
   for (const tr of trips) {
+    if (tr.mode === 2) { walkDist += tr.dist; walkTime += tr.moving; nWalk++; continue; }
+    nDrive++;
     dist += tr.dist; moving += tr.moving; top = Math.max(top, tr.top); longest = Math.max(longest, tr.dist);
-    if (tags[tr.start] === 'moto') moto += tr.dist; else car += tr.dist;
+    if (tagFor(tr) === 'moto') moto += tr.dist; else car += tr.dist;
   }
   const tile = (v, unit, l, cls = '') => `<div class="tile ${cls}"><div class="v">${v}${unit ? `<small>${unit}</small>` : ''}</div><div class="l">${l}</div></div>`;
-  let h = '<div class="tiles">';
-  h += tile(`${pct(st.driven, R.totalLen)}`, '%', `vom Kanton Zürich erkundet · ${km(st.driven)} von ${km(R.totalLen)} km`, 'big');
+  let h = `<div class="hero">
+    <div class="hero-top"><span class="lvl">LVL ${lv.L}</span><span class="rank">${lv.rank}</span><span class="hero-next">noch ${km(Math.max(0, lv.next) * 1000)} km bis LVL ${lv.L + 1}</span></div>
+    <div class="hero-num">${km(ws.total)}<small>km erkundet</small></div>
+    <div class="xp"><div class="xp-fill" style="width:${Math.min(100, 100 * lv.frac)}%"></div></div>
+    <div class="hero-split">
+      <div class="split drive"><b>🚗 ${km(ws.drive)} km</b><span>gefahren</span></div>
+      <div class="split walk"><b>🚶 ${km(ws.walk)} km</b><span>zu Fuss</span></div>
+      <div class="split"><b>🌍 ${nf0.format(ws.countries)}</b><span>${ws.countries === 1 ? 'Land' : 'Länder'}</span></div>
+    </div>
+  </div>`;
+  h += '<div class="tiles">';
+  h += tile(`+${km(ws.week)}`, 'km', 'neu erkundet (7 Tage)');
+  h += tile(`+${km(ws.month)}`, 'km', 'neu erkundet (30 Tage)');
+  h += tile(`${pct(st.driven, R.totalLen)}`, '%', `Kanton Zürich · ${km(st.driven)} von ${km(R.totalLen)} km Strassen${st.walked >= 100 ? ` (${km(st.walked)} km nur zu Fuss)` : ''}`, 'big');
   if (R.outerLen > 0) h += tile(`${pct(st.drivenOuter, R.outerLen)}`, '%', `Umgebung (10 km um ZH) · ${km(st.drivenOuter)} von ${km(R.outerLen)} km`, 'big outer');
-  h += tile(`+${km(st.drivenWeek)}`, 'km', 'neue Strassen (7 Tage)');
-  h += tile(`+${km(st.drivenMonth)}`, 'km', 'neue Strassen (30 Tage)');
-  h += tile(km(dist), 'km', 'insgesamt gefahren');
-  h += tile(nf0.format(trips.length), '', 'Fahrten');
-  h += tile(dur(moving), '', 'Fahrzeit');
+  h += tile(km(dist), 'km', `gefahren · ${nf0.format(nDrive)} ${nDrive === 1 ? 'Fahrt' : 'Fahrten'}`, 'drive');
+  h += tile(km(walkDist), 'km', `gelaufen · ${nf0.format(nWalk)} ${nWalk === 1 ? 'Spaziergang' : 'Spaziergänge'}`, 'walk');
+  h += tile(dur(moving), '', 'Fahrzeit', 'drive');
+  h += tile(dur(walkTime), '', 'Gehzeit', 'walk');
   h += tile(km(longest), 'km', 'längste Fahrt');
   h += tile(nf0.format(top * 3.6), 'km/h', 'Höchstgeschw. (GPS)');
-  h += tile(dist > 0 ? nf0.format(100 * st.driven / dist) : '0', '%', 'Anteil neue Strecke');
   h += tile(`🚗 ${km(car)}`, 'km', 'Auto');
   h += tile(`🏍️ ${km(moto)}`, 'km', 'Motorrad');
   h += '</div>';
 
   h += '<h3>Länder</h3>';
-  if (!COUNTRIES) { h += '<div class="empty">Länder werden geladen …</div>'; loadCountries().then(() => { TRACKS = computeTracks(); renderStats(); }); }
-  else if (!TRACKS?.countries.length) h += '<div class="empty">Noch keine Fahrten.</div>';
+  if (!COUNTRIES) { h += '<div class="empty">Länder werden geladen …</div>'; loadCountries().then(() => { renderTracks(); renderHud(); renderStats(); }); }
+  else if (!WORLD?.countries.length) h += '<div class="empty">Noch nichts erkundet.</div>';
   else {
-    const maxD = TRACKS.countries[0].dist;
-    h += `<div class="hint">${TRACKS.countries.length} ${TRACKS.countries.length === 1 ? 'Land' : 'Länder'} befahren</div>`;
-    for (const c of TRACKS.countries) {
-      h += `<div class="cls"><div class="cls-top"><span>${flag(c.code)} ${esc(c.name)}</span><span>${km(c.dist)} km · ${c.trips.size} ${c.trips.size === 1 ? 'Fahrt' : 'Fahrten'}</span></div>
-        <div class="bar"><div class="bar-fill" style="width:${100 * c.dist / maxD}%"></div></div></div>`;
+    const maxC = Math.max(1, WORLD.countries[0].explored);
+    for (const c of WORLD.countries) {
+      h += `<div class="cls"><div class="cls-top"><span>${flag(c.code)} ${esc(c.name)}</span><span><b>${km(c.explored)} km</b> erkundet</span></div>
+        <div class="bar"><div class="bar-fill" style="width:${100 * c.explored / maxC}%"></div></div>
+        <div class="cls-sub">${[c.drive >= 50 && `🚗 ${km(c.drive)} km`, c.walk >= 50 && `🚶 ${km(c.walk)} km`].filter(Boolean).join(' · ')} unterwegs · ${c.trips.size} ${c.trips.size === 1 ? 'Tour' : 'Touren'}</div></div>`;
     }
   }
-  h += '<button class="btn" id="showAll" style="width:100%;margin-top:10px">🗺️ Alle Fahrten auf der Karte zeigen</button>';
+  h += '<button class="btn" id="showAll" style="width:100%;margin-top:10px">🗺️ Alles auf der Karte zeigen</button>';
+
+  h += '<h3>Neu erkundet pro Woche (km)</h3><div class="weeks">';
+  const maxW = Math.max(1, ...ws.weeks);
+  for (let i = 0; i < 12; i++) {
+    const d = new Date(ws.w0 + i * 7 * 864e5);
+    h += `<div class="week"><div class="wv">${ws.weeks[i] >= 50 ? nf0.format(ws.weeks[i] / 1000) : ''}</div>
+      <div class="col" style="height:${80 * ws.weeks[i] / maxW}%"></div><div class="wl">${d.getDate()}.${d.getMonth() + 1}.</div></div>`;
+  }
+  h += '</div>';
 
   h += '<h3>Nach Strassentyp (Kanton Zürich)</h3>';
   for (const [label, cls] of GROUPS) {
@@ -1127,33 +1318,34 @@ function renderStats() {
       <div class="bar"><div class="bar-fill" style="width:${tot ? 100 * drv / tot : 0}%"></div></div></div>`;
   }
 
-  h += '<h3>Neue Strassen pro Woche (km)</h3><div class="weeks">';
-  const maxW = Math.max(1, ...st.weeks);
-  for (let i = 0; i < 12; i++) {
-    const d = new Date(st.w0 + i * 7 * 864e5);
-    h += `<div class="week"><div class="wv">${st.weeks[i] >= 50 ? nf0.format(st.weeks[i] / 1000) : ''}</div>
-      <div class="col" style="height:${80 * st.weeks[i] / maxW}%"></div><div class="wl">${d.getDate()}.${d.getMonth() + 1}.</div></div>`;
-  }
-  h += '</div>';
-
-  h += '<h3>Fahrten</h3>';
-  if (!trips.length) h += '<div class="empty">Noch keine Fahrten. Richte Overland ein oder importiere GPX-Dateien.</div>';
-  for (const tr of trips.slice().reverse().slice(0, 100)) {
-    const moto = tags[tr.start] === 'moto';
-    h += `<div class="trip"><button class="veh" data-trip="${tr.start}" title="Fahrzeug wechseln">${moto ? '🏍️' : '🚗'}</button>
+  h += '<h3>Touren</h3>';
+  if (!trips.length) h += '<div class="empty">Noch keine Touren. Richte Overland ein oder importiere GPX-Dateien.</div>';
+  for (const tr of trips.slice().reverse().slice(0, 150)) {
+    const walk = tr.mode === 2, moto = !walk && tagFor(tr) === 'moto';
+    const icon = walk ? '🚶' : moto ? '🏍️' : '🚗';
+    const meta = walk
+      ? `${km(tr.dist)} km · ${dur(tr.moving)} · ${tr.moving ? nf1.format(tr.dist / tr.moving * 3600) : '–'} km/h`
+      : `${km(tr.dist)} km · ${dur(tr.moving)} · max ${nf0.format(tr.top * 3.6)} km/h`;
+    h += `<div class="trip ${walk ? 'walk' : 'drive'}">${walk ? `<span class="veh">${icon}</span>` : `<button class="veh" data-trip="${tr.start}" data-end="${tr.end}" title="Fahrzeug wechseln">${icon}</button>`}
       <div class="trip-main"><div class="trip-date">${dateFmt.format(tr.start)}</div>
-      <div class="trip-meta">${timeFmt.format(tr.start)}–${timeFmt.format(tr.end)} · ${km(tr.dist)} km · ${dur(tr.moving)} · max ${nf0.format(tr.top * 3.6)} km/h</div></div>
-      <div class="trip-new">+${km(tr.newLen)} km</div></div>`;
+      <div class="trip-meta">${timeFmt.format(tr.start)}–${timeFmt.format(tr.end)} · ${meta}</div></div>
+      <div class="trip-new">${tr.newLen >= 10 ? `+${km(tr.newLen)} km` : '–'}</div></div>`;
   }
   $('statsBody').innerHTML = h;
 }
 
-async function toggleVehicle(start) {
-  const v = tags[start] === 'moto' ? null : 'moto';
-  if (v) tags[start] = v; else delete tags[start];
+async function toggleVehicle(start, end) {
+  const tr = { start: +start, end: +end || +start };
+  const v = tagFor(tr) === 'moto' ? null : 'moto';
+  const old = tagKeys(tr).filter(k => +k !== tr.start);
+  for (const k of old) delete tags[k];
+  if (v) tags[tr.start] = v; else delete tags[tr.start];
   await idb.set('tags', tags);
   renderStats();
-  if (cfg.url && cfg.token) api('/api/tags', { method: 'PUT', body: JSON.stringify({ start: +start, vehicle: v }) }).catch(() => toast('Fahrzeug konnte nicht synchronisiert werden'));
+  if (cfg.url && cfg.token) {
+    const put = (s, veh) => api('/api/tags', { method: 'PUT', body: JSON.stringify({ start: s, vehicle: veh }) });
+    Promise.all([put(tr.start, v), ...old.map(k => put(+k, null))]).catch(() => toast('Fahrzeug konnte nicht synchronisiert werden'));
+  }
 }
 
 // ───────────────────────── Sync mit dem Worker ─────────────────────────
@@ -1213,14 +1405,17 @@ async function sync(manual) {
 async function ingest(b) {
   batches.push(b);
   P = buildPoints(batches);
+  MODE = classifyModes();
   let minT = Infinity;
   for (const t of b.t) if (t < minT) minT = t;
   const newly = processFrom(minT - 60e3);
   await saveCoverage();
+  const before = WORLD ? WORLD.total : 0;
   renderDriven(); renderTracks(); renderHud();
   if (!$('panel-stats').classList.contains('hidden')) renderStats();
   renderDataInfo();
-  if (newly >= 20) toast(`+${km(newly)} km neue Strassen erkundet!`, 5000);
+  const gained = WORLD.total - before;
+  if (gained >= 50) toast(`✦ +${km(gained)} km neu erkundet!`, 5000);
   return newly;
 }
 
@@ -1404,7 +1599,7 @@ function bindUi() {
   $('drvCenter').addEventListener('click', () => { drive.followPause = 0; if (drive.last) map.easeTo({ center: [drive.last.lon, drive.last.lat], zoom: 16 }); });
   $('statsBody').addEventListener('click', e => {
     if (e.target.closest('#showAll')) return showAllTrips();
-    const b = e.target.closest('[data-trip]'); if (b) toggleVehicle(b.dataset.trip);
+    const b = e.target.closest('[data-trip]'); if (b) toggleVehicle(b.dataset.trip, b.dataset.end);
   });
 
   $('genToken').addEventListener('click', () => { $('cfgToken').value = randomToken(); });
@@ -1429,8 +1624,8 @@ function bindUi() {
   $('gpxInput').addEventListener('change', async e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) await importGpx(f); });
   $('recompute').addEventListener('click', async () => {
     setLoading('Berechne neu …'); await tick();
-    CF = new Float64Array(R.C); processFrom(-Infinity); await saveCoverage();
-    renderDriven(); renderHud(); setLoading(null); toast('Neu berechnet');
+    MODE = classifyModes(); CF = new Float64Array(R.C); CM = new Uint8Array(R.C); processFrom(-Infinity); await saveCoverage();
+    renderDriven(); renderTracks(); renderHud(); setLoading(null); toast('Neu berechnet');
   });
   $('wipe').addEventListener('click', async () => {
     if (!confirm('Alle lokal gespeicherten GPS-Punkte löschen? (Daten auf dem Server bleiben erhalten und werden beim nächsten Sync neu geladen.)')) return;
@@ -1465,21 +1660,24 @@ async function main() {
   setLoading('Fahrten werden geladen …'); await tick();
   batches = await idb.allBatches();
   P = buildPoints(batches);
+  MODE = classifyModes();
   tags = (await idb.get('tags')) || {};
 
   const cov = await idb.get('coverage');
-  if (cov && cov.version === R.version && cov.n === P.n && cov.cf && cov.cf.byteLength === R.C * 8) {
+  if (cov && cov.version === R.version && cov.alg === ALG && cov.n === P.n && cov.cf && cov.cf.byteLength === R.C * 8 && cov.cm?.byteLength === R.C) {
     CF = new Float64Array(cov.cf);
+    CM = new Uint8Array(cov.cm);
   } else {
     setLoading('Erkundete Strassen werden berechnet …'); await tick();
     CF = new Float64Array(R.C);
+    CM = new Uint8Array(R.C);
     processFrom(-Infinity);
     await saveCoverage();
   }
 
   await mapP;
   renderNetwork(); renderDriven(); renderTracks(); renderHud();
-  loadCountries().then(() => { renderTracks(); if (!$('panel-stats').classList.contains('hidden')) renderStats(); });
+  loadCountries().then(() => { renderTracks(); renderHud(); if (!$('panel-stats').classList.contains('hidden')) renderStats(); });
   setLoading(null);
   if (!cfg.url) toast('Tipp: Empfänger unter ⚙ Optionen einrichten', 5000);
   sync(false);
@@ -1487,7 +1685,7 @@ async function main() {
 }
 
 // Für Tests
-window.__erkunder = { get R() { return R; }, get CF() { return CF; }, get P() { return P; }, computeTrips, coverageStats, findTarget, importGpx, drive, onDrivePos, planRoute, computeTracks, parsePhotos, photoLegs, routeToPoints, importPhotos, get TRACKS() { return TRACKS; }, get route() { return route; }, get G() { return G; } };
+window.__erkunder = { get R() { return R; }, get CF() { return CF; }, get P() { return P; }, computeTrips, coverageStats, findTarget, importGpx, drive, onDrivePos, planRoute, computeWorld, worldStats, classifyModes, get MODE() { return MODE; }, get CM() { return CM; }, parsePhotos, photoLegs, routeToPoints, importPhotos, get WORLD() { return WORLD; }, get route() { return route; }, get G() { return G; } };
 
 main();
 })();

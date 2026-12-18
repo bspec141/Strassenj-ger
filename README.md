@@ -1,7 +1,8 @@
 # Strassenjäger
 
-Forza-artige Erkundungskarte für den Kanton Zürich (plus ca. 10 km Umgebung): Strassen, die du schon gefahren bist, leuchten –
-alle anderen sind grau. Mit Statistiken, „Erkunden“-Vorschlägen und Navigation über Google Maps.
+Forza-artige Erkundungskarte – weltweit, zu Fuss und im Fahrzeug: Alles, wo du schon warst, leuchtet
+(gefahren blau, gelaufen grün). Oben steht, wie viele km der Welt du erkundet hast, mit Level, Ländern und
+Kanton-Zürich-Fortschritt. Mit Statistiken, „Erkunden“-Vorschlägen und Navigation über Google Maps.
 
 ```
 iPhone (Overland, Hintergrund-GPS) ──► Cloudflare Worker + D1 ──► Web-App (GitHub Pages)
@@ -35,29 +36,36 @@ Die Strassendaten werden monatlich automatisch aktualisiert.
 2. Die „Adresse für Overland“ aus den Optionen der Web-App kopieren und in Overland als
    **Receiver Endpoint** eintragen.
 3. Standortzugriff **„Immer“** erlauben, Tracking einschalten.
-4. Empfohlen: Desired Accuracy *Best/10 m*, Activity Type *Automotive*,
+4. Empfohlen: Desired Accuracy *Best/10 m*, Activity Type *Other* (damit auch Spaziergänge aufgezeichnet werden),
    Pause Updates Automatically *an*, Resume with Geofence *an*.
 
 Fertig: Overland schickt die Punkte automatisch, die Web-App holt sie beim Öffnen ab.
 
 ## Funktionen
-- Erkundete Strassen leuchten blau, die Hintergrundkarte zeigt alle anderen Strassen grau
+- **Welt-HUD**: erkundete km weltweit (jede Strecke zählt nur beim ersten Mal), Level, Länder,
+  gefahren 🚗 / gelaufen 🚶, Kanton-Zürich-Fortschritt – antippen öffnet die Statistik
+- Erkundete Strassen leuchten blau (gefahren) bzw. grün (nur zu Fuss), die Hintergrundkarte zeigt alle anderen grau
 - **Erkunden**: schlägt die nächste unerkundete Strasse vor → „Navigieren mit Google Maps“
 - **Route planen**: Tour durch unerkundete Strassen nach Zeit (15 Min–2 h) oder Umkreis, optional zurück
   zum Start; beachtet Einbahnstrassen; Navigation in Etappen à 9 Stopps über Google Maps oder im Fahrmodus
-- **Fahrmodus**: Bildschirm bleibt an, Karte folgt dir, Strassen leuchten live auf, Tempo + neue km
+- **Live-Modus**: Bildschirm bleibt an, Karte folgt dir, Strassen leuchten live auf, Tempo + neue km
+  (erkennt automatisch, ob du gehst oder fährst)
 - Antippen einer beliebigen Strasse: Status + „Hierhin navigieren“
 - Statistik: % des Kantons, neue km pro Woche, nach Strassentyp, Fahrten, Fahrzeit,
   Höchstgeschwindigkeit, Auto/Motorrad (in der Fahrtenliste auf 🚗 tippen zum Umschalten)
-- **Weltweit**: Fahrten ausserhalb von Zürich leuchten als GPS-Spur, Statistik pro Land,
-  „Alle Fahrten auf der Karte zeigen“ (Ländergrenzen: Natural Earth, Public Domain)
+- **Weltweit**: Fahrten ausserhalb von Zürich und alle Spaziergänge leuchten als GPS-Spur,
+  erkundete km pro Land, „Alles auf der Karte zeigen“ (Ländergrenzen: Natural Earth, Public Domain)
 - **Foto-Import**: rekonstruiert Autofahrten aus Datum + Ort deiner Fotos (Routen: OSRM)
 - GPX-Import (z. B. alte Aufzeichnungen)
 
 ## Wie „erkundet“ berechnet wird
 - Strassen werden in ~50 m-Stücke geteilt. Ein Stück gilt als erkundet, wenn die GPS-Spur
   höchstens 20 m daneben und in Fahrtrichtung der Strasse verläuft.
-- Nur Bewegung ab ~8 km/h zählt (Spaziergänge nicht). Velofahrten würden mitzählen.
+- **Zu Fuss oder Fahrzeug**: über ~30 s gemittelt schneller als ~14 km/h = Fahrzeug (Auto, Töff, Velo),
+  langsamer = zu Fuss. Kurze langsame Stücke mitten in einer Fahrt (Stau, Rangieren) zählen zur Fahrt.
+  Beim Gehen zählen nur Punkte mit ≥ 20 m Abstand, damit GPS-Zittern im Stillstand nicht als Spaziergang gilt.
+- **Welt-km**: Die Erde ist in ~50 m-Zellen eingeteilt. Gezählt wird nur die Strecke in Zellen, in denen du
+  noch nie warst – dieselbe Strasse zweimal bringt also nichts.
 - Gezählt werden befahrbare Strassen (Autobahn bis Quartierstrasse); Feldwege, Parkplätze
   und private Strassen nicht.
 

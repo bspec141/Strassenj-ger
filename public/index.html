@@ -18,20 +18,28 @@
 <body>
 <div id="map"></div>
 
-<div id="hud">
-  <div class="hud-top">
-    <span class="hud-pct" id="hudPct">–</span>
-    <span class="hud-label">Kanton Zürich erkundet</span>
+<div id="hud" data-panel="stats" role="button" aria-label="Statistik öffnen">
+  <div class="hud-row">
+    <div class="hud-main">
+      <div class="hud-kicker"><span class="lvl" id="hudLvl">LVL 1</span><span id="hudRank">Frischling</span></div>
+      <div class="hud-big"><span id="hudKm">–</span><small>km erkundet</small></div>
+    </div>
+    <div class="hud-chips">
+      <span class="hchip"><i>🌍</i><b id="hudCountries">0</b></span>
+      <span class="hchip drive"><i>🚗</i><b id="hudDrive">0</b></span>
+      <span class="hchip walk"><i>🚶</i><b id="hudWalk">0</b></span>
+    </div>
   </div>
-  <div class="bar"><div class="bar-fill" id="hudBar"></div></div>
+  <div class="xp"><div class="xp-fill" id="hudXp"></div></div>
+  <div class="hud-zh"><span>Kanton ZH</span><div class="bar"><div class="bar-fill" id="hudBar"></div></div><b id="hudPct">–</b></div>
   <div class="hud-sub" id="hudSub">Lade …</div>
 </div>
 
 <button id="locateBtn" class="fab-small" aria-label="Mein Standort">◎</button>
-<button id="driveBtn" class="fab-drive" aria-label="Fahrmodus starten">▶ Fahrmodus</button>
+<button id="driveBtn" class="fab-drive" aria-label="Live-Modus starten"><span class="dot"></span>Live</button>
 
 <div id="driveBar">
-  <div class="drv-stat"><div class="v" id="drvSpeed">–</div><div class="l">km/h</div></div>
+  <div class="drv-stat"><div class="v" id="drvSpeed">–</div><div class="l" id="drvMode">km/h</div></div>
   <div class="drv-stat"><div class="v accent" id="drvNew">0.0</div><div class="l">km neu</div></div>
   <button class="drv-btn" id="drvCenter" aria-label="Zentrieren">◎</button>
   <button class="drv-btn stop" id="drvStop">Beenden</button>
@@ -73,7 +81,7 @@
     <a class="btn primary" id="rtNav" href="#" target="_blank" rel="noopener">Navigieren mit Google Maps</a>
     <button class="btn" id="rtLegNext" aria-label="Nächste Etappe">›</button>
   </div>
-  <div class="card-actions"><button class="btn" id="rtDrive" style="flex:1">▶ Im Fahrmodus folgen</button></div>
+  <div class="card-actions"><button class="btn" id="rtDrive" style="flex:1">▶ Im Live-Modus folgen</button></div>
 </div>
 
 <nav id="dock">
@@ -122,7 +130,7 @@
 </section>
 
 <div id="toast" class="hidden"></div>
-<div id="loading"><div class="spinner"></div><div id="loadingText">Strassennetz wird geladen …</div></div>
+<div id="loading"><div class="logo">STRASSEN<span>JÄGER</span></div><div class="spinner"></div><div id="loadingText">Strassennetz wird geladen …</div></div>
 
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="app.js"></script>
