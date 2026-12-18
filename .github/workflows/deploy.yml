@@ -35,11 +35,21 @@ jobs:
           restore-keys: |
             roads-zh-v4-
             roads-zh-v3-
+      # GitHub löscht Caches nach 7 Tagen ohne Nutzung → Reserve: Strassendaten der aktuell veröffentlichten App
+      - name: Reserve von der veröffentlichten App holen
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          if [ ! -s public/data/roads.json ]; then
+            mkdir -p public/data
+            curl -fsSL --retry 3 -o public/data/roads.json \
+              "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/roads.json" \
+              && echo "Reserve geladen" || { rm -f public/data/roads.json; echo "::warning::Keine Reserve verfügbar"; }
+          fi
       - name: Strassennetz Kanton Zürich laden (OpenStreetMap)
         id: fetch
         if: steps.cache.outputs.cache-hit != 'true'
         continue-on-error: true
-        timeout-minutes: 40
+        timeout-minutes: 25
         run: |
           node scripts/build-roads.mjs public/data/roads.new.json
           mv public/data/roads.new.json public/data/roads.json
