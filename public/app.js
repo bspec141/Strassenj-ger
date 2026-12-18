@@ -487,7 +487,7 @@ function sumNew(a, b) {
 
 // Level nach erkundeten km (Level L ab 2·(L-1)² km)
 const RANKS = [[1, 'Frischling'], [4, 'Pendler'], [8, 'Pfadfinder'], [14, 'Entdecker'], [22, 'Kartograf'],
-  [32, 'Weltenbummler'], [45, 'Legende'], [60, 'Navi-Gott']];
+  [32, 'Weltenbummler'], [45, 'Legende'], [60, 'Endboss']];
 function level(m) {
   const k = m / 1000, L = Math.floor(Math.sqrt(k / 2)) + 1;
   const lo = 2 * (L - 1) ** 2, hi = 2 * L ** 2;
