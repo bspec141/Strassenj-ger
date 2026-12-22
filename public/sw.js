@@ -1,5 +1,5 @@
 // Netzwerk zuerst (mit Timeout), sonst Cache – damit die App auch bei schlechtem Empfang startet.
-const CACHE = 'strassenjaeger-v10';
+const CACHE = 'strassenjaeger-v11';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => {

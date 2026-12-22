@@ -1351,7 +1351,12 @@ async function toggleVehicle(start, end) {
 // ───────────────────────── Sync mit dem Worker ─────────────────────────
 async function api(path, opts = {}) {
   const base = cfg.url.trim().replace(/\/+$/, '');
-  const r = await fetch(base + path, { ...opts, headers: { Authorization: `Bearer ${cfg.token.trim()}`, 'Content-Type': 'application/json' } });
+  let r;
+  // schwaches Mobilnetz: bei Verbindungsfehlern bis zu 3x versuchen
+  for (let attempt = 0; ; attempt++) {
+    try { r = await fetch(base + path, { ...opts, headers: { Authorization: `Bearer ${cfg.token.trim()}`, 'Content-Type': 'application/json' } }); break; }
+    catch (e) { if (attempt >= 2) throw new Error(`Keine Verbindung zum Empfänger (${e.message})`); await new Promise(res => setTimeout(res, 2000 * (attempt + 1))); }
+  }
   if (!r.ok) throw new Error(r.status === 401 ? 'Token falsch' : `HTTP ${r.status}`);
   return r.json();
 }
