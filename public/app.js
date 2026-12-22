@@ -408,34 +408,28 @@ async function saveCoverage() {
 function computeTrips() {
   const { t, lat, lon, acc, spd, n } = P;
   const trips = [];
-  let cur = null, prev = -1, ref = -1;
+  let cur = null, prev = -1;
   const close = () => { if (cur && cur.dist >= (cur.mode === 2 ? 200 : 500)) trips.push(cur); cur = null; };
   for (let i = 0; i < n; i++) {
     const m = MODE[i];
     if (!m) continue;
     if (!cur || t[i] - t[prev] > TRIP_GAP || m !== cur.mode) {
       close();
-      cur = { mode: m, start: t[i], end: t[i], dist: 0, moving: 0, maxSpd: 0, maxCalc: 0, newLen: 0 };
-      ref = i;
+      cur = { mode: m, start: t[i], end: t[i], dist: 0, moving: 0, maxSpd: 0, newLen: 0 };
     } else {
       const p = PRM[m], dt = t[i] - t[prev];
       const d = haversine(lat[prev], lon[prev], lat[i], lon[i]);
       const v = d / (dt / 1000);
       if (dt > 0 && v >= p.minV && v <= p.maxV) { cur.dist += d; cur.moving += dt; }
       cur.end = t[i];
-      // Geschwindigkeit über mind. 5 s gemittelt (für GPX ohne Geschwindigkeitsangabe)
-      const rdt = t[i] - t[ref];
-      if (m === 1 && rdt >= 5000) {
-        const rv = haversine(lat[ref], lon[ref], lat[i], lon[i]) / (rdt / 1000);
-        if (rdt <= 60000 && rv <= MAX_SPEED && rv > cur.maxCalc) cur.maxCalc = rv;
-        ref = i;
-      }
     }
     if (m === 1 && spd[i] > 0 && spd[i] < MAX_SPEED && !(acc[i] > 25) && spd[i] > cur.maxSpd) cur.maxSpd = spd[i];
     prev = i;
   }
   close();
-  for (const tr of trips) tr.top = tr.maxSpd > 0 ? tr.maxSpd : tr.maxCalc;
+  // Höchstgeschwindigkeit nur aus echter GPS-Geschwindigkeit (Overland). Bei GPX/Foto-Import ohne Tempo-Angabe
+  // ist das berechnete Tempo zu unzuverlässig (Sprünge, rekonstruierte Strecken) → dort nur Durchschnitt zeigen.
+  for (const tr of trips) { tr.gps = tr.maxSpd > 0; tr.top = tr.gps ? tr.maxSpd : 0; }
   // Neu erkundete Strecke je Fahrt (weltweit, aus den Rasterzellen)
   for (const tr of trips) tr.newLen = sumNew(tr.start - 1000, tr.end + 1000);
   return trips;
@@ -1325,7 +1319,7 @@ function renderStats() {
     const icon = walk ? '🚶' : moto ? '🏍️' : '🚗';
     const meta = walk
       ? `${km(tr.dist)} km · ${dur(tr.moving)} · ${tr.moving ? nf1.format(tr.dist / tr.moving * 3600) : '–'} km/h`
-      : `${km(tr.dist)} km · ${dur(tr.moving)} · max ${nf0.format(tr.top * 3.6)} km/h`;
+      : `${km(tr.dist)} km · ${dur(tr.moving)} · ${tr.gps ? `max ${nf0.format(tr.top * 3.6)}` : `Ø ${tr.moving ? nf0.format(tr.dist / tr.moving * 3600) : '–'}`} km/h`;
     h += `<div class="trip ${walk ? 'walk' : 'drive'}">${walk ? `<span class="veh">${icon}</span>` : `<button class="veh" data-trip="${tr.start}" data-end="${tr.end}" title="Fahrzeug wechseln">${icon}</button>`}
       <div class="trip-main"><div class="trip-date">${dateFmt.format(tr.start)}</div>
       <div class="trip-meta">${timeFmt.format(tr.start)}–${timeFmt.format(tr.end)} · ${meta}</div></div>
