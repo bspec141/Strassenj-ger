@@ -55,6 +55,9 @@ Fertig: Overland schickt die Punkte automatisch, die Web-App holt sie beim Öffn
   Höchstgeschwindigkeit, Auto/Motorrad (in der Fahrtenliste auf 🚗 tippen zum Umschalten)
 - **Weltweit**: Fahrten ausserhalb von Zürich und alle Spaziergänge leuchten als GPS-Spur,
   erkundete km pro Land, „Alles auf der Karte zeigen“ (Ländergrenzen: Natural Earth, Public Domain)
+- **Lücken füllen**: Drosselt iOS die Aufzeichnung (Stromsparmodus, wenig Akku) und kommt nur alle paar Minuten
+  ein Punkt, ergänzt die App die Strecke automatisch mit der Strassenroute (OSRM) – nur wenn Zeit und Tempo
+  zu einer Autofahrt passen (20–150 km/h, kein grosser Umweg)
 - **Foto-Import**: rekonstruiert Autofahrten aus Datum + Ort deiner Fotos (Routen: OSRM)
 - GPX-Import (z. B. alte Aufzeichnungen)
 

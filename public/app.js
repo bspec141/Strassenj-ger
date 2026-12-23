@@ -1399,6 +1399,7 @@ async function sync(manual) {
     if (manual) toast(`Sync fehlgeschlagen: ${e.message}`);
     $('cfgStatus').innerHTML = `<span class="err">Sync fehlgeschlagen: ${esc(e.message)}</span>`;
   } finally { syncing = false; }
+  setTimeout(fillGaps, 500);
 }
 
 async function ingest(b) {
@@ -1526,6 +1527,101 @@ function routeToPoints(leg, rt, b) {
   for (let i = 0; i < pts.length; i++) {
     b.t.push(Math.round(start + dur * cum[i] / L)); b.lat.push(pts[i][1]); b.lon.push(pts[i][0]); b.acc.push(15); b.spd.push(null);
   }
+}
+
+// ───────────────────────── Lücken füllen ─────────────────────────
+// iOS drosselt Overland manchmal (Stromsparmodus, wenig Akku): dann kommt nur alle paar Minuten ein Punkt,
+// teils km auseinander. Solche Lücken werden mit der Strassenroute (OSRM) ergänzt, wenn Zeit und Tempo passen.
+const GAP = { minD: 1500, maxD: 400e3, minDt: 60e3, maxDt: 3 * 3600e3, minV: 20 / 3.6, maxV: 150 / 3.6, maxAcc: 50, perRun: 60 };
+let gapBusy = false;
+
+function findGaps(done) {
+  const { t, lat, lon, acc, n } = P;
+  const out = [];
+  let prev = -1;
+  for (let i = 0; i < n; i++) {
+    if (acc[i] > GAP.maxAcc) continue;
+    if (prev >= 0) {
+      const dt = t[i] - t[prev];
+      if (dt >= GAP.minDt && dt <= GAP.maxDt && !done.has(t[prev])) {
+        const d = haversine(lat[prev], lon[prev], lat[i], lon[i]), v = d / (dt / 1000);
+        if (d >= GAP.minD && d <= GAP.maxD && v >= GAP.minV && v <= GAP.maxV)
+          out.push({ t0: t[prev], t1: t[i], a: [lon[prev], lat[prev]], b: [lon[i], lat[i]], d });
+      }
+    }
+    prev = i;
+  }
+  return out;
+}
+
+async function routeGap(g) {
+  const url = `${OSRM}${g.a[0].toFixed(5)},${g.a[1].toFixed(5)};${g.b[0].toFixed(5)},${g.b[1].toFixed(5)}?overview=full&geometries=geojson`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await fetch(url);
+      if (r.status === 429) { await new Promise(res => setTimeout(res, 3000)); continue; }
+      const j = await r.json();
+      if (j.code !== 'Ok' || !j.routes?.length) return { why: 'noroute' };
+      const rt = j.routes[0];
+      if (rt.distance > 1.6 * g.d + 3000) return { why: 'detour' };               // Umweg → wohl keine Strassenfahrt
+      if (rt.duration > 1.3 * (g.t1 - g.t0) / 1000) return { why: 'tooFast' };   // schneller als per Auto möglich (Zug/Flug)
+      return { coords: rt.geometry.coordinates, dist: rt.distance };
+    } catch { await new Promise(res => setTimeout(res, 2000)); }
+  }
+  return { why: 'error' };
+}
+
+// Routenpunkte alle ~100 m, Zeit gleichmässig über die Lücke verteilt (ohne die beiden echten Endpunkte)
+function gapPoints(g, rt, b) {
+  const pts = [];
+  for (let i = 0; i < rt.coords.length; i++) {
+    const [lo, la] = rt.coords[i];
+    if (i) {
+      const [plo, pla] = rt.coords[i - 1];
+      const n = Math.ceil(haversine(pla, plo, la, lo) / 100);
+      for (let k = 1; k < n; k++) pts.push([plo + (lo - plo) * k / n, pla + (la - pla) * k / n]);
+    }
+    pts.push([lo, la]);
+  }
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + haversine(pts[i - 1][1], pts[i - 1][0], pts[i][1], pts[i][0]));
+  const L = cum[cum.length - 1] || 1;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const ts = Math.round(g.t0 + (g.t1 - g.t0) * cum[i] / L);
+    if (ts <= g.t0 || ts >= g.t1) continue;
+    b.t.push(ts); b.lat.push(pts[i][1]); b.lon.push(pts[i][0]); b.acc.push(15); b.spd.push(null);
+  }
+}
+
+async function fillGaps() {
+  if (gapBusy || !R || !P.n || drive.on) return;
+  gapBusy = true;
+  try {
+    const done = new Set((await idb.get('gapsDone')) || []);
+    const gaps = findGaps(done);
+    if (!gaps.length) return;
+    const todo = gaps.slice(0, GAP.perRun);
+    const b = { t: [], lat: [], lon: [], acc: [], spd: [] };
+    let ok = 0, dist = 0, last = 0;
+    for (let k = 0; k < todo.length; k++) {
+      const wait = 1100 - (Date.now() - last);
+      if (wait > 0) await new Promise(r => setTimeout(r, wait)); // Routendienst: max. ~1 Anfrage/s
+      last = Date.now();
+      if (todo.length > 3) toast(`🧩 Lücken in der Aufzeichnung füllen … ${k + 1}/${todo.length}`, 1500);
+      const rt = await routeGap(todo[k]);
+      if (rt.why === 'error') continue;  // Netzfehler → später nochmal versuchen
+      done.add(todo[k].t0);
+      if (rt.why) continue;
+      gapPoints(todo[k], rt, b); ok++; dist += rt.dist;
+    }
+    await idb.set('gapsDone', [...done]);
+    if (!b.t.length) return;
+    await idb.addBatch(b);
+    await ingest(b);
+    if (cfg.url && cfg.token) uploadBatch(b).catch(() => {});
+    toast(`🧩 ${ok} ${ok === 1 ? 'Lücke' : 'Lücken'} gefüllt · ${km(dist)} km ergänzt`, 5000);
+    if (gaps.length > todo.length) setTimeout(fillGaps, 3000);
+  } finally { gapBusy = false; }
 }
 
 async function importPhotos(file) {
@@ -1680,11 +1776,12 @@ async function main() {
   setLoading(null);
   if (!cfg.url) toast('Tipp: Empfänger unter ⚙ Optionen einrichten', 5000);
   sync(false);
+  setTimeout(fillGaps, 3000);
   setInterval(() => { if (document.visibilityState === 'visible') { renderHud(); if (Date.now() - lastSync > 5 * 60e3) sync(false); } }, 60e3);
 }
 
 // Für Tests
-window.__erkunder = { get R() { return R; }, get CF() { return CF; }, get P() { return P; }, computeTrips, coverageStats, findTarget, importGpx, drive, onDrivePos, planRoute, computeWorld, worldStats, classifyModes, get MODE() { return MODE; }, get CM() { return CM; }, parsePhotos, photoLegs, routeToPoints, importPhotos, get WORLD() { return WORLD; }, get route() { return route; }, get G() { return G; } };
+window.__erkunder = { get R() { return R; }, get CF() { return CF; }, get P() { return P; }, computeTrips, coverageStats, findTarget, importGpx, drive, onDrivePos, planRoute, computeWorld, worldStats, classifyModes, get MODE() { return MODE; }, get CM() { return CM; }, parsePhotos, photoLegs, routeToPoints, importPhotos, get WORLD() { return WORLD; }, findGaps, fillGaps, get route() { return route; }, get G() { return G; } };
 
 main();
 })();
