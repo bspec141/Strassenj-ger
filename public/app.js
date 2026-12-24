@@ -1136,7 +1136,7 @@ const drive = { on: false, watch: null, wake: null, last: null, anchor: null, bu
 async function startDrive() {
   if (!R || !mapReady || drive.on) return;
   if (!navigator.geolocation) { toast('Kein GPS verfügbar'); return; }
-  Object.assign(drive, { on: true, last: null, anchor: null, buf: { t: [], lat: [], lon: [], acc: [], spd: [] }, newLen: 0, followPause: 0, speed: null, vEma: null, mode: 1 });
+  Object.assign(drive, { on: true, last: null, anchor: null, buf: { t: [], lat: [], lon: [], acc: [], spd: [] }, newLen: 0, followPause: 0, speed: null, vEma: null, mode: 0, slowSince: 0 });
   $('exploreCard').classList.add('hidden');
   document.body.classList.add('driving');
   updateDriveBar();
@@ -1168,7 +1168,15 @@ function onDrivePos(pos) {
     // zu Fuss oder Fahrzeug? (geglättete Geschwindigkeit)
     const sp = drive.speed ?? 0;
     drive.vEma = drive.vEma == null ? sp : drive.vEma * 0.8 + sp * 0.2;
-    const m = drive.vEma >= FAST_V ? 1 : 2;
+    // Mit Trägheit: einmal als Fahrt erkannt, bleibt es eine Fahrt (Ampeln, Kreisel, Stadtverkehr),
+    // bis du mind. 2 Min. fast stillstehst bzw. Schritttempo gehst.
+    let m = drive.mode;
+    if (drive.vEma >= FAST_V) { m = 1; drive.slowSince = 0; }
+    else if (m === 1) {
+      if (drive.vEma < 2) { if (!drive.slowSince) drive.slowSince = t; if (t - drive.slowSince > 120e3) m = 2; }
+      else drive.slowSince = 0;
+    } else m = 2;
+    if (m === 2 && drive.mode === 1) drive.anchor = { t, lat, lon };
     drive.mode = m;
     let from = null;
     if (m === 1) { if (drive.last && t > drive.last.t) from = drive.last; drive.anchor = { t, lat, lon }; }
