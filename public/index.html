@@ -31,7 +31,7 @@
     </div>
   </div>
   <div class="xp"><div class="xp-fill" id="hudXp"></div></div>
-  <div class="hud-zh"><span>Kanton ZH</span><div class="bar"><div class="bar-fill" id="hudBar"></div></div><b id="hudPct">–</b></div>
+  <div class="hud-zh hidden" id="hudZh"><span>Kanton ZH</span><div class="bar"><div class="bar-fill" id="hudBar"></div></div><b id="hudPct">–</b></div>
   <div class="hud-sub" id="hudSub">Lade …</div>
 </div>
 
@@ -115,6 +115,15 @@
     <h3>Optionen</h3>
     <label class="check"><input type="checkbox" id="optGmApp"> Google-Maps-App direkt öffnen</label>
     <label class="check"><input type="checkbox" id="optMotorway"> Autobahnen bei „Erkunden“ vorschlagen</label>
+    <label class="check"><input type="checkbox" id="optRegion"> Kanton-Zürich-Fortschritt anzeigen</label>
+
+    <h3>Backup</h3>
+    <p class="hint">Deine Daten liegen auf deinem Cloudflare-Server und auf diesem Handy. Ein Backup ist eine Datei mit allen Punkten – am besten in iCloud Drive („In Dateien sichern“).</p>
+    <div class="row">
+      <button class="btn primary" id="backupSave" style="flex:1">💾 Backup speichern</button>
+      <label class="btn" style="flex:1;margin:0">Backup laden<input type="file" id="backupLoad" accept=".gz,.json,application/json,application/gzip" hidden></label>
+    </div>
+    <p class="hint" id="backupInfo"></p>
 
     <h3>Daten</h3>
     <label class="btn file">📷 Foto-Orte importieren (fotos.txt)<input type="file" id="photoInput" accept=".txt,.csv,text/plain" hidden></label>
@@ -130,7 +139,7 @@
 </section>
 
 <div id="toast" class="hidden"></div>
-<div id="loading"><div class="logo">STRASSEN<span>JÄGER</span></div><div class="spinner"></div><div id="loadingText">Strassennetz wird geladen …</div></div>
+<div id="loading"><div class="logo">STRASSEN<span>JÄGER</span></div><div class="spinner"></div><div id="loadingText">Wird geladen …</div></div>
 
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="app.js"></script>

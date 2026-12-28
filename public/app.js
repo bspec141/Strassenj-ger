@@ -64,7 +64,7 @@ const $ = id => document.getElementById(id);
 
 // ───────────────────────── Hilfsfunktionen ─────────────────────────
 function loadCfg() {
-  const d = { url: '', token: '', gmApp: true, motorway: false, network: true };
+  const d = { url: '', token: '', gmApp: true, motorway: false, network: true, region: false };
   try { return { ...d, ...JSON.parse(localStorage.getItem('erkunder-cfg') || '{}') }; } catch { return d; }
 }
 function saveCfg() { try { localStorage.setItem('erkunder-cfg', JSON.stringify(cfg)); } catch {} }
@@ -1142,6 +1142,8 @@ async function startDrive() {
   updateDriveBar();
   await requestWake();
   drive.watch = navigator.geolocation.watchPosition(onDrivePos, onDriveErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+  // Zwischenstand alle 20 s sichern – falls iOS die App killt oder du sie wegwischst, geht die Tour nicht verloren
+  drive.saveTimer = setInterval(() => { if (drive.buf?.t.length) idb.set('liveBuf', drive.buf); }, 20000);
 }
 
 async function requestWake() {
@@ -1224,12 +1226,16 @@ async function stopDrive() {
   drive.wake = null;
   document.body.classList.remove('driving');
   map.getSource('me').setData(empty());
+  clearInterval(drive.saveTimer);
   if (drive.buf.t.length) {
     await idb.addBatch(drive.buf);
     batches.push(drive.buf);
     P = buildPoints(batches);
     MODE = classifyModes();
+    const buf = drive.buf;
+    if (cfg.url && cfg.token) uploadBatch(buf).catch(() => toast('Live-Tour nur lokal gespeichert (Upload fehlgeschlagen)'));
   }
+  await idb.set('liveBuf', null);
   await saveCoverage();
   drive.buf = null; renderLive();
   renderDriven(); renderTracks(); renderHud(); renderDataInfo();
@@ -1247,6 +1253,7 @@ function renderHud() {
   $('hudCountries').textContent = nf0.format(ws.countries);
   $('hudDrive').textContent = km(ws.drive);
   $('hudWalk').textContent = km(ws.walk);
+  $('hudZh').classList.toggle('hidden', !cfg.region);
   $('hudPct').textContent = `${pct(st.driven, R.totalLen)} %`;
   $('hudBar').style.width = `${Math.min(100, 100 * st.driven / R.totalLen)}%`;
   const syncTxt = cfg.url ? (lastSync ? `Sync ${ago(lastSync)}` : 'nicht synchronisiert') : 'Empfänger nicht eingerichtet';
@@ -1278,8 +1285,8 @@ function renderStats() {
   h += '<div class="tiles">';
   h += tile(`+${km(ws.week)}`, 'km', 'neu erkundet (7 Tage)');
   h += tile(`+${km(ws.month)}`, 'km', 'neu erkundet (30 Tage)');
-  h += tile(`${pct(st.driven, R.totalLen)}`, '%', `Kanton Zürich · ${km(st.driven)} von ${km(R.totalLen)} km Strassen${st.walked >= 100 ? ` (${km(st.walked)} km nur zu Fuss)` : ''}`, 'big');
-  if (R.outerLen > 0) h += tile(`${pct(st.drivenOuter, R.outerLen)}`, '%', `Umgebung (10 km um ZH) · ${km(st.drivenOuter)} von ${km(R.outerLen)} km`, 'big outer');
+  if (cfg.region) h += tile(`${pct(st.driven, R.totalLen)}`, '%', `Kanton Zürich · ${km(st.driven)} von ${km(R.totalLen)} km Strassen${st.walked >= 100 ? ` (${km(st.walked)} km nur zu Fuss)` : ''}`, 'big');
+  if (cfg.region && R.outerLen > 0) h += tile(`${pct(st.drivenOuter, R.outerLen)}`, '%', `Umgebung (10 km um ZH) · ${km(st.drivenOuter)} von ${km(R.outerLen)} km`, 'big outer');
   h += tile(km(dist), 'km', `gefahren · ${nf0.format(nDrive)} ${nDrive === 1 ? 'Fahrt' : 'Fahrten'}`, 'drive');
   h += tile(km(walkDist), 'km', `gelaufen · ${nf0.format(nWalk)} ${nWalk === 1 ? 'Spaziergang' : 'Spaziergänge'}`, 'walk');
   h += tile(dur(moving), '', 'Fahrzeit', 'drive');
@@ -1312,8 +1319,8 @@ function renderStats() {
   }
   h += '</div>';
 
-  h += '<h3>Nach Strassentyp (Kanton Zürich)</h3>';
-  for (const [label, cls] of GROUPS) {
+  if (cfg.region) h += '<h3>Nach Strassentyp (Kanton Zürich)</h3>';
+  if (cfg.region) for (const [label, cls] of GROUPS) {
     let tot = 0, drv = 0;
     for (const c of cls) { tot += R.classLen[c]; drv += st.classDriven[c]; }
     h += `<div class="cls"><div class="cls-top"><span>${label}</span><span>${pct(drv, tot)} % · ${km(drv)}/${km(tot)} km</span></div>
@@ -1537,6 +1544,88 @@ function routeToPoints(leg, rt, b) {
   }
 }
 
+// ───────────────────────── Backup ─────────────────────────
+// Datei mit allen Punkten (+ Fahrzeug-Zuordnungen), gzip-komprimiert wenn der Browser es kann.
+async function renderBackupInfo() {
+  const last = await idb.get('lastBackup');
+  $('backupInfo').textContent = last ? `Letztes Backup: ${new Date(last).toLocaleString('de-CH')} (${ago(last)})` : 'Noch kein Backup gespeichert.';
+}
+
+async function saveBackup() {
+  if (!P.n) { toast('Noch keine Daten'); return; }
+  setLoading('Backup wird erstellt …'); await tick();
+  try {
+    const pts = new Array(P.n);
+    const r6 = x => Math.round(x * 1e6) / 1e6;
+    for (let i = 0; i < P.n; i++) {
+      const a = P.acc[i], s = P.spd[i];
+      pts[i] = [P.t[i], r6(P.lat[i]), r6(P.lon[i]), Number.isFinite(a) ? Math.round(a) : null, Number.isFinite(s) ? Math.round(s * 100) / 100 : null];
+    }
+    const json = JSON.stringify({ app: 'strassenjaeger', v: 1, exported: new Date().toISOString(), tags, points: pts });
+    let blob = new Blob([json], { type: 'application/json' }), ext = 'json';
+    if ('CompressionStream' in window) {
+      blob = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+      ext = 'json.gz';
+    }
+    const name = `strassenjaeger-backup-${new Date().toISOString().slice(0, 10)}.${ext}`;
+    const file = new File([blob], name, { type: ext === 'json' ? 'application/json' : 'application/gzip' });
+    setLoading(null);
+    let shared = false;
+    if (navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: 'Strassenjäger-Backup' }); shared = true; }
+      catch (e) { if (e.name === 'AbortError') return; }
+    }
+    if (!shared) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(file); a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    await idb.set('lastBackup', Date.now());
+    renderBackupInfo();
+    toast(`💾 Backup gespeichert · ${nf0.format(P.n)} Punkte · ${nf1.format(blob.size / 1e6)} MB`, 5000);
+  } finally { setLoading(null); }
+}
+
+async function loadBackup(file) {
+  setLoading('Backup wird gelesen …'); await tick();
+  let data;
+  try {
+    let stream = file.stream();
+    const head = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+    if (head[0] === 0x1f && head[1] === 0x8b) {
+      if (!('DecompressionStream' in window)) throw new Error('Browser kann gzip nicht entpacken');
+      stream = stream.pipeThrough(new DecompressionStream('gzip'));
+    }
+    data = JSON.parse(await new Response(stream).text());
+    if (data.app !== 'strassenjaeger' || !Array.isArray(data.points)) throw new Error('keine Strassenjäger-Backup-Datei');
+  } catch (e) { setLoading(null); toast(`Backup nicht lesbar: ${e.message}`, 5000); return; }
+  const b = { t: [], lat: [], lon: [], acc: [], spd: [] };
+  for (const p of data.points) {
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) continue;
+    b.t.push(p[0]); b.lat.push(p[1]); b.lon.push(p[2]); b.acc.push(p[3] ?? null); b.spd.push(p[4] ?? null);
+  }
+  const before = P.n;
+  try {
+    await idb.addBatch(b);
+    await ingest(b);
+    if (data.tags) { tags = { ...data.tags, ...tags }; await idb.set('tags', tags); }
+  } finally { setLoading(null); }
+  const added = P.n - before;
+  toast(`Backup geladen · ${nf0.format(added)} neue Punkte`, 5000);
+  // Nach einem Server-Verlust: Punkte wieder hochladen
+  if (added > 0 && cfg.url && cfg.token && confirm(`${nf0.format(added)} Punkte waren noch nicht auf diesem Gerät. Auch auf den Server hochladen? (nötig, wenn der Server leer ist)`)) {
+    try {
+      for (let i = 0; i < b.t.length; i += 50000) {
+        setLoading(`Hochladen … ${Math.round(100 * i / b.t.length)} %`);
+        const part = { t: b.t.slice(i, i + 50000), lat: b.lat.slice(i, i + 50000), lon: b.lon.slice(i, i + 50000), acc: b.acc.slice(i, i + 50000), spd: b.spd.slice(i, i + 50000) };
+        await uploadBatch(part);
+      }
+      toast('Backup auf den Server hochgeladen', 4000);
+    } catch (e) { toast(`Upload abgebrochen: ${e.message}`, 5000); }
+    finally { setLoading(null); }
+  }
+}
+
 // ───────────────────────── Lücken füllen ─────────────────────────
 // iOS drosselt Overland manchmal (Stromsparmodus, wenig Akku): dann kommt nur alle paar Minuten ein Punkt,
 // teils km auseinander. Solche Lücken werden mit der Strassenroute (OSRM) ergänzt, wenn Zeit und Tempo passen.
@@ -1670,7 +1759,8 @@ function overlandUrl() {
 function fillSettings() {
   $('cfgUrl').value = cfg.url; $('cfgToken').value = cfg.token;
   $('overlandUrl').value = overlandUrl() || '(zuerst Worker-URL und Token speichern)';
-  $('optGmApp').checked = cfg.gmApp; $('optMotorway').checked = cfg.motorway;
+  $('optGmApp').checked = cfg.gmApp; $('optMotorway').checked = cfg.motorway; $('optRegion').checked = cfg.region;
+  renderBackupInfo();
   renderDataInfo();
 }
 function renderDataInfo() {
@@ -1723,6 +1813,9 @@ function bindUi() {
   });
   $('optGmApp').addEventListener('change', e => { cfg.gmApp = e.target.checked; saveCfg(); });
   $('optMotorway').addEventListener('change', e => { cfg.motorway = e.target.checked; saveCfg(); });
+  $('optRegion').addEventListener('change', e => { cfg.region = e.target.checked; saveCfg(); renderHud(); });
+  $('backupSave').addEventListener('click', saveBackup);
+  $('backupLoad').addEventListener('change', async e => { const f = e.target.files[0]; e.target.value = ''; if (f) await loadBackup(f); });
   $('photoInput').addEventListener('change', async e => { const f = e.target.files[0]; e.target.value = ''; if (f) await importPhotos(f); });
   $('gpxInput').addEventListener('change', async e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) await importGpx(f); });
   $('recompute').addEventListener('click', async () => {
@@ -1783,8 +1876,20 @@ async function main() {
   loadCountries().then(() => { renderTracks(); renderHud(); if (!$('panel-stats').classList.contains('hidden')) renderStats(); });
   setLoading(null);
   if (!cfg.url) toast('Tipp: Empfänger unter ⚙ Optionen einrichten', 5000);
+  const lost = await idb.get('liveBuf');
+  if (lost?.t?.length) {
+    await idb.set('liveBuf', null);
+    await idb.addBatch(lost);
+    await ingest(lost);
+    if (cfg.url && cfg.token) uploadBatch(lost).catch(() => {});
+    toast(`Abgebrochene Live-Tour wiederhergestellt (${nf0.format(lost.t.length)} Punkte)`, 5000);
+  }
   sync(false);
   setTimeout(fillGaps, 3000);
+  setTimeout(async () => {
+    const last = await idb.get('lastBackup');
+    if (P.n > 1000 && (!last || Date.now() - last > 30 * 864e5)) toast('💾 Tipp: unter ⚙ Optionen ein Backup speichern', 5000);
+  }, 8000);
   setInterval(() => { if (document.visibilityState === 'visible') { renderHud(); if (Date.now() - lastSync > 5 * 60e3) sync(false); } }, 60e3);
 }
 

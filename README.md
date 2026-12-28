@@ -1,8 +1,8 @@
 # Strassenjäger
 
 Forza-artige Erkundungskarte – weltweit, zu Fuss und im Fahrzeug: Alles, wo du schon warst, leuchtet
-(gefahren blau, gelaufen grün). Oben steht, wie viele km der Welt du erkundet hast, mit Level, Ländern und
-Kanton-Zürich-Fortschritt. Mit Statistiken, „Erkunden“-Vorschlägen und Navigation über Google Maps.
+(gefahren blau, gelaufen grün). Oben steht, wie viele km der Welt du erkundet hast, mit Level und Ländern
+(Kanton-Zürich-Fortschritt optional unter ⚙ Optionen). Mit Statistiken, „Erkunden“-Vorschlägen und Navigation über Google Maps.
 
 ```
 iPhone (Overland, Hintergrund-GPS) ──► Cloudflare Worker + D1 ──► Web-App (GitHub Pages)
@@ -43,7 +43,7 @@ Fertig: Overland schickt die Punkte automatisch, die Web-App holt sie beim Öffn
 
 ## Funktionen
 - **Welt-HUD**: erkundete km weltweit (jede Strecke zählt nur beim ersten Mal), Level, Länder,
-  gefahren 🚗 / gelaufen 🚶, Kanton-Zürich-Fortschritt – antippen öffnet die Statistik
+  gefahren 🚗 / gelaufen 🚶 – antippen öffnet die Statistik
 - Erkundete Strassen leuchten blau (gefahren) bzw. grün (nur zu Fuss), die Hintergrundkarte zeigt alle anderen grau
 - **Erkunden**: schlägt die nächste unerkundete Strasse vor → „Navigieren mit Google Maps“
 - **Route planen**: Tour durch unerkundete Strassen nach Zeit (15 Min–2 h) oder Umkreis, optional zurück
@@ -60,6 +60,16 @@ Fertig: Overland schickt die Punkte automatisch, die Web-App holt sie beim Öffn
   zu einer Autofahrt passen (20–150 km/h, kein grosser Umweg)
 - **Foto-Import**: rekonstruiert Autofahrten aus Datum + Ort deiner Fotos (Routen: OSRM)
 - GPX-Import (z. B. alte Aufzeichnungen)
+
+## Daten & Backup
+- Deine Punkte liegen an zwei Orten: in **deiner Cloudflare-Datenbank (D1)** und lokal auf dem Handy.
+  Es gibt kein Strassenjäger-Konto – dein Cloudflare-Konto ist das Konto.
+- **⚙ Optionen → 💾 Backup speichern** erstellt eine Datei mit allen Punkten (gzip). Am iPhone
+  „In Dateien sichern“ → iCloud Drive. Nach 30 Tagen ohne Backup erinnert die App daran.
+- **Backup laden** stellt alles wieder her und lädt es auf Wunsch auf einen leeren Server hoch.
+- Zusätzlich hat Cloudflare D1 „Time Travel“: Dashboard → D1 → Datenbank → Time Travel,
+  damit lässt sich die Datenbank auf einen Zeitpunkt der letzten Tage zurücksetzen.
+- Das Repository ist öffentlich – Backups deshalb **nie** ins Repo legen.
 
 ## Wie „erkundet“ berechnet wird
 - Strassen werden in ~50 m-Stücke geteilt. Ein Stück gilt als erkundet, wenn die GPS-Spur
