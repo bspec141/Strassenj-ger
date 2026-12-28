@@ -3,6 +3,8 @@
 // Benötigt:
 //   D1-Binding  "DB"     (Datenbank, Tabellen werden automatisch angelegt)
 //   Secret      "TOKEN"  (beliebige lange Zeichenkette)
+//   optional:   Secret "INGEST_TOKEN" – darf NUR Punkte senden (für Overland). Wer diese Adresse sieht,
+//               kann damit nichts lesen und keine Touren ausblenden.
 //
 // Endpunkte (alle brauchen ?token=… oder "Authorization: Bearer …"):
 //   POST /api/overland        Overland-GPS-Punkte empfangen
@@ -46,7 +48,10 @@ export default {
 
     const auth = req.headers.get('Authorization') || '';
     const token = url.searchParams.get('token') || auth.replace(/^Bearer\s+/i, '');
-    if (!safeEqual(token, env.TOKEN)) return json({ error: 'unauthorized' }, 401);
+    const full = safeEqual(token, env.TOKEN);
+    const ingestOnly = !full && !!env.INGEST_TOKEN && safeEqual(token, env.INGEST_TOKEN);
+    if (!full && !ingestOnly) return json({ error: 'unauthorized' }, 401);
+    if (ingestOnly && !(req.method === 'POST' && url.pathname === '/api/overland')) return json({ error: 'nur Senden erlaubt' }, 403);
 
     if (!schemaReady) {
       await env.DB.batch(SCHEMA.map(s => env.DB.prepare(s)));
@@ -63,7 +68,7 @@ export default {
         case 'GET /api/ping': {
           const a = await env.DB.prepare('SELECT COUNT(*) AS n FROM points').first();
           const b = await env.DB.prepare('SELECT COALESCE(SUM(n), 0) AS n FROM chunks').first();
-          return json({ ok: true, count: a.n + b.n, version: 2 });
+          return json({ ok: true, count: a.n + b.n, version: 3, ingest: !!env.INGEST_TOKEN });
         }
       }
       return json({ error: 'not found' }, 404);

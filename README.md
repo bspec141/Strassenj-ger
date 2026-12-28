@@ -30,6 +30,9 @@ Die Strassendaten werden monatlich automatisch aktualisiert.
 6. In der Web-App unter ⚙ Optionen bei „Token“ auf **Neu** tippen und den Token kopieren.
 7. Worker → **Settings → Variables and Secrets → Add** → Typ *Secret*, Name `TOKEN`, Wert = dein Token.
 8. In der Web-App die Worker-URL (`https://strassenjaeger.DEINNAME.workers.dev`) eintragen → **Speichern & testen**.
+9. Empfohlen: In den Optionen bei „Overland-Token“ auf **Neu** tippen, im Worker ein zweites Secret
+   `INGEST_TOKEN` mit diesem Wert anlegen. Die Overland-Adresse enthält dann nur noch diesen Token,
+   der Punkte **senden, aber nicht lesen** kann. Wer ihn in die Finger bekommt, sieht deine Spuren nicht.
 
 ### 3. Overland (GPS-Aufzeichnung)
 1. **Overland GPS Tracker** aus dem App Store installieren (gratis).
@@ -37,7 +40,7 @@ Die Strassendaten werden monatlich automatisch aktualisiert.
    **Receiver Endpoint** eintragen.
 3. Standortzugriff **„Immer“** erlauben, Tracking einschalten.
 4. Empfohlen: Desired Accuracy *Best/10 m*, Activity Type *Other* (damit auch Spaziergänge aufgezeichnet werden),
-   Pause Updates Automatically *an*, Resume with Geofence *an*.
+   Pause Updates Automatically *aus*, Continuous Tracking Mode *Both*, Visit Tracking *an*.
 
 Fertig: Overland schickt die Punkte automatisch, die Web-App holt sie beim Öffnen ab.
 
@@ -45,13 +48,26 @@ Fertig: Overland schickt die Punkte automatisch, die Web-App holt sie beim Öffn
 - **Welt-HUD**: erkundete km weltweit (jede Strecke zählt nur beim ersten Mal), Level, Länder,
   gefahren 🚗 / gelaufen 🚶 – antippen öffnet die Statistik
 - Erkundete Strassen leuchten blau (gefahren) bzw. grün (nur zu Fuss), die Hintergrundkarte zeigt alle anderen grau
-- **Erkunden**: schlägt die nächste unerkundete Strasse vor → „Navigieren mit Google Maps“
-- **Route planen**: Tour durch unerkundete Strassen nach Zeit (15 Min–2 h) oder Umkreis, optional zurück
+- **Erkunden – weltweit**: schlägt die nächste unerkundete Strasse vor → „Navigieren mit Google Maps“.
+  Ausserhalb von Zürich lädt die App das Strassennetz rund um dich live aus OpenStreetMap (Overpass,
+  ~10×10 km-Kacheln, 120 Tage auf dem Handy zwischengespeichert)
+- **Route planen – weltweit**: Tour durch unerkundete Strassen nach Zeit (15 Min–2 h) oder Umkreis, optional zurück
   zum Start; beachtet Einbahnstrassen; Navigation in Etappen à 9 Stopps über Google Maps oder im Fahrmodus
+- **Level & Abzeichen**: Level L braucht 25·(L−1)² km – Level 30 ≈ 21'000 km, **Endboss (Level 100) ≈ 245'000 km**.
+  18 Abzeichen mit Stufen (km, Länder, Kontinente, Städte, Spaziergänge, Roadtrip, Wochen-Rekord, Serie,
+  3 Länder an einem Tag, Nachtfahrten, Wendekreis, Äquator, Polarkreis, Nullmeridian …)
+- **Karten-Ebenen** (◐): Normal, **Nebel** (die Welt ist dunkel, nur wo du warst ist sie aufgedeckt),
+  **Länder & Städte** (bereiste Länder eingefärbt, besuchte Städte als Punkte, antippen für Details)
+- **Zeitreise**: deine Spuren nach Datum abspielen, ganze Geschichte oder eine einzelne Tour
+- **Tour-Details**: Tour antippen → Karte, Tempo-Verlauf, Pausen, neu erkundet; Fahrzeug umschalten,
+  ergänzte (rekonstruierte) Teile entfernen oder die Tour ganz ausblenden (rückgängig in ⚙ Optionen)
+- **Jahresrückblick**: km, Länder, Entdeckertage, Monate, Rekorde – als Bild teilbar
+- **Orte**: Länder mit Fortschritt, Kontinente, besuchte Städte ab 15'000 Einw. (Natural Earth),
+  pro Stadt „% der Strassen erkundet“
 - **Live-Modus**: Bildschirm bleibt an, Karte folgt dir, Strassen leuchten live auf, Tempo + neue km
   (erkennt automatisch, ob du gehst oder fährst)
 - Antippen einer beliebigen Strasse: Status + „Hierhin navigieren“
-- Statistik: % des Kantons, neue km pro Woche, nach Strassentyp, Fahrten, Fahrzeit,
+- Statistik: neue km pro Woche, nach Strassentyp, Fahrten, Fahrzeit,
   Höchstgeschwindigkeit, Auto/Motorrad (in der Fahrtenliste auf 🚗 tippen zum Umschalten)
 - **Weltweit**: Fahrten ausserhalb von Zürich und alle Spaziergänge leuchten als GPS-Spur,
   erkundete km pro Land, „Alles auf der Karte zeigen“ (Ländergrenzen: Natural Earth, Public Domain)
@@ -70,6 +86,10 @@ Fertig: Overland schickt die Punkte automatisch, die Web-App holt sie beim Öffn
 - Zusätzlich hat Cloudflare D1 „Time Travel“: Dashboard → D1 → Datenbank → Time Travel,
   damit lässt sich die Datenbank auf einen Zeitpunkt der letzten Tage zurücksetzen.
 - Das Repository ist öffentlich – Backups deshalb **nie** ins Repo legen.
+- Alles, was nur auf dem Handy entsteht (Live-Touren, GPX-/Foto-Import, gefüllte Lücken), landet in einer
+  Upload-Warteschlange und wird beim nächsten Sync auf den Server geschoben – so sehen alle Geräte dasselbe.
+- Ausgeblendete Touren werden als Markierung auf dem Server gespeichert, nicht gelöscht.
+- Kanton-Zürich-Fortschritt ist optional (⚙ Optionen).
 
 ## Wie „erkundet“ berechnet wird
 - Strassen werden in ~50 m-Stücke geteilt. Ein Stück gilt als erkundet, wenn die GPS-Spur

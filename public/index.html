@@ -36,6 +36,42 @@
 </div>
 
 <button id="locateBtn" class="fab-small" aria-label="Mein Standort">◎</button>
+<button id="layerBtn" class="fab-small layer" aria-label="Karten-Ebenen">◐</button>
+
+<div id="layerCard" class="card hidden">
+  <div class="card-head"><div><div class="card-kicker">Karte</div><div class="card-title">Ansicht</div></div><button class="icon-btn" id="lyClose" aria-label="Schliessen">✕</button></div>
+  <div class="layer-grid">
+    <button data-layer="normal"><span>🗺️</span>Normal</button>
+    <button data-layer="fog"><span>🌫️</span>Nebel</button>
+    <button data-layer="countries"><span>🏳️</span>Länder &amp; Städte</button>
+    <button id="lyTT"><span>⏪</span>Zeitreise</button>
+  </div>
+</div>
+
+<div id="ttBar" class="card">
+  <div class="tt-top"><div class="tt-date" id="ttDate">–</div><button class="icon-btn" id="ttClose" aria-label="Zeitreise beenden">✕</button></div>
+  <input type="range" id="ttRange" min="0" max="1000" value="0">
+  <div class="tt-ctrl">
+    <button class="btn primary" id="ttPlay">▶</button>
+    <button class="btn" id="ttSpeed">1×</button>
+    <button class="btn on" id="ttFollow">◎ Folgen</button>
+  </div>
+</div>
+
+<div id="tripCard" class="card hidden">
+  <div class="card-head">
+    <div><div class="card-kicker" id="tpKicker">Tour</div><div class="card-title" id="tpTitle">–</div><div class="card-sub" id="tpSub"></div></div>
+    <button class="icon-btn" id="tpClose" aria-label="Schliessen">✕</button>
+  </div>
+  <div class="tp-stats" id="tpStats"></div>
+  <div class="tp-chart" id="tpChart"></div>
+  <div class="tp-actions">
+    <button class="btn" id="tpPlay">⏪ Abspielen</button>
+    <button class="btn" id="tpVeh">🚗 → 🏍️</button>
+    <button class="btn" id="tpSynth">🧩 Ergänztes entfernen</button>
+    <button class="btn danger" id="tpHide">🗑 Ausblenden</button>
+  </div>
+</div>
 <button id="driveBtn" class="fab-drive" aria-label="Live-Modus starten"><span class="dot"></span>Live</button>
 
 <div id="driveBar">
@@ -93,6 +129,7 @@
 
 <section id="panel-stats" class="sheet hidden">
   <div class="sheet-head"><h2>Statistik</h2><button class="icon-btn" data-close>✕</button></div>
+  <div class="tabs" id="statsTabs"></div>
   <div class="sheet-body" id="statsBody"></div>
 </section>
 
@@ -102,6 +139,8 @@
     <h3>Empfänger (Cloudflare Worker)</h3>
     <label>Worker-URL<input id="cfgUrl" type="url" placeholder="https://strassenjaeger.DEINNAME.workers.dev" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <label>Token<div class="row"><input id="cfgToken" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn" id="genToken">Neu</button></div></label>
+    <label>Overland-Token <span class="muted">(optional, darf nur senden)</span><div class="row"><input id="cfgIngest" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="leer = Haupt-Token"><button class="btn" id="genIngest">Neu</button></div></label>
+    <p class="hint">Sicherer: eigener Token für Overland, im Worker als Secret <b>INGEST_TOKEN</b>. Wer dann die Overland-Adresse sieht, kann nichts lesen.</p>
     <div class="row">
       <button class="btn primary" id="saveCfg">Speichern &amp; testen</button>
       <button class="btn" id="syncNow">Jetzt synchronisieren</button>
@@ -124,6 +163,9 @@
       <label class="btn" style="flex:1;margin:0">Backup laden<input type="file" id="backupLoad" accept=".gz,.json,application/json,application/gzip" hidden></label>
     </div>
     <p class="hint" id="backupInfo"></p>
+
+    <h3>Ausgeblendete Touren</h3>
+    <div id="hiddenList"></div>
 
     <h3>Daten</h3>
     <label class="btn file">📷 Foto-Orte importieren (fotos.txt)<input type="file" id="photoInput" accept=".txt,.csv,text/plain" hidden></label>

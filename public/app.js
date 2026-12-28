@@ -14,8 +14,10 @@ const GROUPS = [
   ['Quartierstrassen', [6, 7]],
 ];
 
-// Lokale Projektion (Meter), genau genug für den Kanton Zürich
-const LON0 = 8.65, LAT0 = 47.40, KX = 75489, KY = 111180;
+// Lokale Projektion (Meter) – je Strassengebiet neu gesetzt (Zürich oder ein weltweit geladenes Gebiet)
+let LON0 = 8.65, LAT0 = 47.40, KX = 75489;
+const KY = 111180;
+function setProj(lon0, lat0) { LON0 = lon0; LAT0 = lat0; KX = 111320 * Math.cos(lat0 * Math.PI / 180); }
 const px = lon => (lon - LON0) * KX, py = lat => (lat - LAT0) * KY;
 const ux = x => x / KX + LON0, uy = y => y / KY + LAT0;
 
@@ -52,7 +54,8 @@ let R = null;            // Index (Strassen, Stücke, Segmente, Raster)
 let CF = null;           // Float64Array: Zeitpunkt der ersten Befahrung je Stück (0 = nie)
 let batches = [];        // gespeicherte Punkt-Pakete
 let P = emptyPoints();   // sortierte, deduplizierte Punkte
-let tags = {};           // Fahrt-Start → 'car' | 'moto'
+let tags = {};           // Fahrt-Start → 'car' | 'moto'; negative Schlüssel: ausgeblendete Zeiträume ('hide:Ende')
+let HIDE = [];           // sortierte ausgeblendete Zeiträume [[von, bis], …]
 let MODE = new Uint8Array(0); // je Punkt: 0 = ignorieren, 1 = Fahrzeug, 2 = zu Fuss
 let CM = null;           // Uint8Array: je Stück Bits 1 = gefahren, 2 = gelaufen
 let WORLD = null;        // Welt-Erkundung (Zellen, Länder, Spuren)
@@ -64,7 +67,7 @@ const $ = id => document.getElementById(id);
 
 // ───────────────────────── Hilfsfunktionen ─────────────────────────
 function loadCfg() {
-  const d = { url: '', token: '', gmApp: true, motorway: false, network: true, region: false };
+  const d = { url: '', token: '', ingest: '', gmApp: true, motorway: false, network: true, region: false, fog: false, layer: 'normal' };
   try { return { ...d, ...JSON.parse(localStorage.getItem('erkunder-cfg') || '{}') }; } catch { return d; }
 }
 function saveCfg() { try { localStorage.setItem('erkunder-cfg', JSON.stringify(cfg)); } catch {} }
@@ -127,12 +130,29 @@ const idb = {
   get(k) { return this.run('kv', 'readonly', s => s.get(k)); },
   set(k, v) { return this.run('kv', 'readwrite', s => s.put(v, k)); },
   addBatch(b) { return this.run('batches', 'readwrite', s => s.add(b)); },
+  getBatch(k) { return this.run('batches', 'readonly', s => s.get(k)); },
+  allKeys() { return this.run('batches', 'readonly', s => s.getAllKeys()).then(r => r || []); },
   allBatches() { return this.run('batches', 'readonly', s => s.getAll()).then(r => r || []); },
   async clear() { await this.run('batches', 'readwrite', s => s.clear()); await this.run('kv', 'readwrite', s => s.clear()); },
 };
 
 // ───────────────────────── GPS-Punkte ─────────────────────────
 function emptyPoints() { return { n: 0, t: new Float64Array(0), lat: new Float64Array(0), lon: new Float64Array(0), acc: new Float32Array(0), spd: new Float32Array(0) }; }
+
+// Rekonstruierte Punkte (Foto-Import, Lücken, manuell): Genauigkeit 15 m, kein Tempo
+const isSynth = (acc, spd) => acc === 15 && !(spd >= 0);
+
+// Ausgeblendete Zeiträume aus den Tags
+function buildHide() {
+  HIDE = Object.keys(tags).filter(k => +k < 0 && /^hide:\d+$/.test(tags[k])).map(k => [-k, +tags[k].slice(5)]).sort((a, b) => a[0] - b[0]);
+}
+function hiddenOverlap(a, b) { for (const [x, y] of HIDE) if (x < b && y > a) return true; return false; }
+function hiddenAt(t) {
+  let lo = 0, hi = HIDE.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (HIDE[m][0] <= t) lo = m + 1; else hi = m; }
+  for (let k = lo - 1; k >= 0 && k >= lo - 8; k--) if (t <= HIDE[k][1]) return true;
+  return false;
+}
 
 function buildPoints(list) {
   let total = 0;
@@ -147,28 +167,83 @@ function buildPoints(list) {
       SP[k] = b.spd[i] == null ? NaN : b.spd[i];
     }
   }
+  // Doppelt rekonstruierte Strecken (z. B. Foto-Import zweimal mit anderen Fotos): eine spätere rekonstruierte
+  // Teilstrecke, die zeitlich grösstenteils über einer früheren liegt, wird verworfen – sonst springt die Spur hin und her.
+  const drop = new Uint8Array(total), runs = [];
+  let rs = -1;
+  const flush = e => {
+    if (rs >= 0 && e - rs >= 5 && T[e - 1] > T[rs]) runs.push([T[rs], T[e - 1], rs, e]);
+    rs = -1;
+  };
+  for (let i = 0; i < total; i++) {
+    const syn = isSynth(AC[i], SP[i]);
+    if (syn && rs >= 0 && T[i] >= T[i - 1] && T[i] - T[i - 1] <= 600e3) continue;
+    flush(i);
+    if (syn) rs = i;
+  }
+  flush(total);
+  if (runs.length > 1) {
+    const ok = [];
+    for (const [a, b, i0, i1] of runs) {
+      let ov = 0;
+      for (const [x, y] of ok) { const o = Math.min(b, y) - Math.max(a, x); if (o > 0) ov += o; }
+      if (ov > 0.5 * (b - a)) drop.fill(1, i0, i1); else ok.push([a, b]);
+    }
+  }
   const idx = new Uint32Array(total);
   for (let i = 0; i < total; i++) idx[i] = i;
   idx.sort((a, b) => T[a] - T[b]);
   const out = { n: 0, t: new Float64Array(total), lat: new Float64Array(total), lon: new Float64Array(total),
     acc: new Float32Array(total), spd: new Float32Array(total) };
   let last = -Infinity;
+  const hide = HIDE.length > 0;
   for (let j = 0; j < total; j++) {
     const i = idx[j];
-    if (T[i] === last || !Number.isFinite(T[i])) continue;
+    if (drop[i] || T[i] === last || !Number.isFinite(T[i])) continue;
+    if (hide && hiddenAt(T[i])) continue;
     last = T[i];
     const n = out.n++;
     out.t[n] = T[i]; out.lat[n] = LA[i]; out.lon[n] = LO[i]; out.acc[n] = AC[i]; out.spd[n] = SP[i];
   }
+  WB = null; // Welt muss komplett neu berechnet werden
   return out;
 }
 
+// Schneller Weg, wenn alle neuen Punkte nach dem letzten bekannten liegen (normaler Sync)
+function appendPoints(b) {
+  const last = P.n ? P.t[P.n - 1] : -Infinity;
+  const ord = [];
+  for (let i = 0; i < b.t.length; i++) if (Number.isFinite(b.t[i]) && b.t[i] > last && !(HIDE.length && hiddenAt(b.t[i]))) ord.push(i);
+  ord.sort((x, y) => b.t[x] - b.t[y]);
+  const n0 = P.n, cap = n0 + ord.length;
+  const grow = (A, C) => { if (A.length >= cap) return A; const a = new C(Math.max(cap, Math.ceil(A.length * 1.25))); a.set(A.subarray(0, n0)); return a; };
+  const out = { n: n0, t: grow(P.t, Float64Array), lat: grow(P.lat, Float64Array), lon: grow(P.lon, Float64Array), acc: grow(P.acc, Float32Array), spd: grow(P.spd, Float32Array) };
+  let prev = last;
+  for (const i of ord) {
+    if (b.t[i] === prev) continue;
+    prev = b.t[i];
+    const n = out.n++;
+    out.t[n] = b.t[i]; out.lat[n] = b.lat[i]; out.lon[n] = b.lon[i];
+    out.acc[n] = b.acc[i] == null ? NaN : b.acc[i]; out.spd[n] = b.spd[i] == null ? NaN : b.spd[i];
+  }
+  return out;
+}
+function canAppend(b) {
+  if (!P.n) return false;
+  const last = P.t[P.n - 1];
+  for (let i = 0; i < b.t.length; i++) if (b.t[i] <= last) return false;
+  return true;
+}
+
 // Erkennt für jeden Punkt, ob du zu Fuss oder im Fahrzeug unterwegs warst
-function classifyModes() {
+// from > 0: nur ab einem Abschnittsbeginn (Pause > 10 Min) neu rechnen, davor das alte Ergebnis übernehmen
+function classifyModes(from = 0, old = null) {
   const { t, lat, lon, acc, n } = P;
   const mode = new Uint8Array(n);
+  if (from > 0 && old) mode.set(old.subarray(0, Math.min(from, old.length)));
+  else from = 0;
   const V = [];
-  for (let i = 0; i < n; i++) if (!(acc[i] > MAX_ACC)) V.push(i);
+  for (let i = from; i < n; i++) if (!(acc[i] > MAX_ACC)) V.push(i);
   const m = V.length;
   if (!m) return mode;
   // Geschwindigkeit über ~30 s gemittelt: 0 = still, 1 = langsam, 2 = schnell; brk = neuer Abschnitt
@@ -338,6 +413,143 @@ function inRoadArea(lon, lat, margin = 0) {
 }
 function cellKey(cx, cy) { return (cx + 5000) * 10000 + (cy + 5000); }
 
+// ───────────────────────── Strassengebiete (Zürich + weltweit nachgeladen) ─────────────────────────
+// Ein Gebiet = Strassen-Index R + erkundete Stücke (CF/CM) + Routing-Graph G + eigene Projektion.
+// Zürich ist fest geladen; anderswo werden die Strassen bei Bedarf von OpenStreetMap (Overpass) geholt.
+let ZHC = null, CUR = null, REGION = null, regionLock = false;
+function makeCtx(R0, lon0, lat0, kx, kind) { return { R: R0, CF: new Float64Array(R0.C), CM: new Uint8Array(R0.C), G: null, lon0, lat0, kx, kind }; }
+function saveCtx() { if (CUR) { CUR.R = R; CUR.CF = CF; CUR.CM = CM; CUR.G = G; } }
+function useCtx(c) { saveCtx(); CUR = c; R = c.R; CF = c.CF; CM = c.CM; G = c.G; LON0 = c.lon0; LAT0 = c.lat0; KX = c.kx; }
+function inZh(lon, lat, margin = 0) {
+  if (!ZHC) return false;
+  const b = ZHC.R.box, x = (lon - ZHC.lon0) * ZHC.kx, y = (lat - ZHC.lat0) * KY;
+  return x >= b.x0 - margin && x <= b.x1 + margin && y >= b.y0 - margin && y <= b.y1 + margin;
+}
+const zhActive = () => CUR === ZHC;
+
+const OVP = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const OSM_TILE = 0.1;          // Kachelgrösse in Grad (~11 km)
+const OSM_MAX_AGE = 120 * 864e5;
+const HW_RE = '^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street)$';
+const HW_CLASSES = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street'];
+
+// Eine Kachel von Overpass holen (oder aus dem Speicher) → [[id, flags, name, dx, dy, …], …]
+async function osmTile(key) {
+  const hit = await idb.get('osm:' + key);
+  if (hit && Date.now() - hit.at < OSM_MAX_AGE) return hit.ways;
+  const [a, b] = key.split('_').map(Number);
+  const s0 = (a * OSM_TILE).toFixed(4), w0 = (b * OSM_TILE).toFixed(4), n0 = ((a + 1) * OSM_TILE).toFixed(4), e0 = ((b + 1) * OSM_TILE).toFixed(4);
+  const q = `[out:json][timeout:120];way(${s0},${w0},${n0},${e0})["highway"~"${HW_RE}"]["area"!="yes"]["access"!~"^(no|private)$"]["motor_vehicle"!~"^(no|private)$"];out tags geom qt;`;
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (const url of OVP) {
+      try {
+        const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 90000);
+        const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
+        clearTimeout(to);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const j = await r.json();
+        if (!Array.isArray(j.elements) || (j.remark && /error|timeout|runtime/i.test(j.remark))) throw new Error(j.remark || 'ungültig');
+        const ways = [];
+        for (const el of j.elements) {
+          if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) continue;
+          const hw = (el.tags?.highway || '').replace(/_link$/, ''), c = HW_CLASSES.indexOf(hw);
+          if (c < 0) continue;
+          const ow = el.tags.oneway;
+          let one = 0;
+          if (ow === 'yes' || ow === 'true' || ow === '1') one = 1;
+          else if (ow === '-1' || ow === 'reverse') one = 2;
+          else if (ow !== 'no' && (el.tags.highway === 'motorway' || el.tags.highway === 'motorway_link' || el.tags.junction === 'roundabout' || el.tags.junction === 'circular')) one = 1;
+          const row = [el.id, c | (one << 4) | (1 << 6), el.tags.name || el.tags.ref || ''];
+          let qx = 0, qy = 0, first = true;
+          for (const g of el.geometry) {
+            if (!g) continue;
+            const x = Math.round(g.lon * 1e5), y = Math.round(g.lat * 1e5);
+            if (!first && x === qx && y === qy) continue;
+            row.push(x - qx, y - qy); qx = x; qy = y; first = false;
+          }
+          if (row.length >= 7) ways.push(row);
+        }
+        await idb.set('osm:' + key, { at: Date.now(), ways });
+        return ways;
+      } catch (e) { lastErr = e; }
+    }
+    await new Promise(r => setTimeout(r, 4000));
+  }
+  if (hit) return hit.ways; // lieber alte Daten als keine
+  throw lastErr || new Error('Overpass nicht erreichbar');
+}
+
+function tilesAround(lon, lat, radius) {
+  const dLat = radius / 111320, dLon = radius / (111320 * Math.cos(lat * Math.PI / 180));
+  const keys = [];
+  for (let a = Math.floor((lat - dLat) / OSM_TILE); a <= Math.floor((lat + dLat) / OSM_TILE); a++)
+    for (let b = Math.floor((lon - dLon) / OSM_TILE); b <= Math.floor((lon + dLon) / OSM_TILE); b++) keys.push(`${a}_${b}`);
+  return keys;
+}
+
+// Strassen rund um (lon, lat) laden und als Gebiet aufbereiten (inkl. erkundeter Stücke aus allen GPS-Punkten)
+async function getRegion(lon, lat, radius) {
+  let keys = tilesAround(lon, lat, radius);
+  while (keys.length > 9 && radius > 3000) { radius *= 0.8; keys = tilesAround(lon, lat, radius); }
+  const sig = keys.join(',');
+  if (REGION && REGION.sig === sig && REGION.n === P.n && REGION.hide === HIDE.length) return REGION;
+  const rows = new Map();
+  for (let i = 0; i < keys.length; i++) {
+    if (keys.length > 1) toast(`🌍 Strassen laden … ${i + 1}/${keys.length}`, 20000);
+    for (const w of await osmTile(keys[i])) rows.set(w[0], w);
+  }
+  if (keys.length > 1) $('toast').classList.add('hidden');
+  if (!rows.size) return null;
+  const names = [''], nameIdx = new Map([['', 0]]), ways = [];
+  for (const w of rows.values()) {
+    let n = nameIdx.get(w[2]);
+    if (n === undefined) { n = names.length; names.push(w[2]); nameIdx.set(w[2], n); }
+    ways.push([w[1], n, ...w.slice(3)]);
+  }
+  // Gebiet aufbauen: kurz auf die Projektion des Gebiets umschalten (synchron, ohne await dazwischen)
+  const prev = CUR;
+  const kx = 111320 * Math.cos(lat * Math.PI / 180);
+  const tmp = { R, CF, CM, G, lon0: lon, lat0: lat, kx };
+  useCtx(tmp);
+  const ctx = makeCtx(buildRoads({ v: 3, generated: new Date().toISOString(), classes: HW_CLASSES, names, ways }), lon, lat, kx, 'region');
+  CUR = null; useCtx(ctx);
+  processRegion();
+  saveCtx(); CUR = null; useCtx(prev);
+  Object.assign(ctx, { sig, n: P.n, hide: HIDE.length });
+  REGION = ctx;
+  return ctx;
+}
+
+// Erkundete Stücke im aktiven (Welt-)Gebiet aus allen Punkten in der Nähe berechnen
+function processRegion() {
+  const { t, lat, lon, n } = P;
+  const b = R.box, m = 3000;
+  const inB = i => { const x = px(lon[i]), y = py(lat[i]); return x >= b.x0 - m && x <= b.x1 + m && y >= b.y0 - m && y <= b.y1 + m; };
+  let prev = -1, bit = 1;
+  const mark = (c, ts) => { CM[c] |= bit; if (!CF[c] || ts < CF[c]) CF[c] = ts; };
+  for (let i = 0; i < n; i++) {
+    const md = MODE[i];
+    if (!md) continue;
+    if (prev >= 0 && (inB(i) || inB(prev))) { bit = md; matchPair(t[prev], lat[prev], lon[prev], t[i], lat[i], lon[i], PRM[md], mark); }
+    prev = i;
+  }
+}
+
+// Führt fn im Gebiet um (lon, lat) aus – in Zürich direkt, sonst mit nachgeladenen Strassen
+async function withArea(lon, lat, radius, fn) {
+  if (inZh(lon, lat, 1500)) return fn(ZHC);
+  let ctx;
+  try { ctx = await getRegion(lon, lat, radius); }
+  catch (e) { toast(`Strassen konnten nicht geladen werden (${e.message})`, 5000); return null; }
+  if (!ctx) { toast('Keine Strassen in der Nähe gefunden', 4000); return null; }
+  while (regionLock) await new Promise(r => setTimeout(r, 100));
+  regionLock = true;
+  useCtx(ctx);
+  try { return await fn(ctx); }
+  finally { useCtx(ZHC); regionLock = false; }
+}
+
 // Nächstes Segment zu (x,y); optional mit Fahrtrichtung (hx,hy)
 function nearestSeg(x, y, hx, hy, r, wide) {
   const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
@@ -401,6 +613,7 @@ function matchPair(t0, lat0, lon0, t1, lat1, lon1, p, mark) {
 }
 
 async function saveCoverage() {
+  if (!zhActive()) return;
   await idb.set('coverage', { version: R.version, alg: ALG, n: P.n, cf: CF.buffer.slice(0), cm: CM.buffer.slice(0) });
 }
 
@@ -479,15 +692,17 @@ function sumNew(a, b) {
   return s;
 }
 
-// Level nach erkundeten km (Level L ab 2·(L-1)² km)
-const RANKS = [[1, 'Frischling'], [4, 'Pendler'], [8, 'Pfadfinder'], [14, 'Entdecker'], [22, 'Kartograf'],
-  [32, 'Weltenbummler'], [45, 'Legende'], [60, 'Endboss']];
+// Level nach erkundeten km: Level L ab 25·(L-1)² km → LVL 10 ≈ 2'000 km, LVL 30 ≈ 21'000 km,
+// LVL 50 ≈ 60'000 km (1½× um die Erde), LVL 100 (Endboss) ≈ 245'000 km – zwei Drittel des Wegs zum Mond.
+const LVL_K = 25;
+const RANKS = [[1, 'Frischling'], [3, 'Pendler'], [6, 'Pfadfinder'], [10, 'Entdecker'], [15, 'Kartograf'],
+  [22, 'Weltenbummler'], [30, 'Grenzgänger'], [40, 'Legende'], [55, 'Mythos'], [75, 'Titan'], [100, 'Endboss']];
 function level(m) {
-  const k = m / 1000, L = Math.floor(Math.sqrt(k / 2)) + 1;
-  const lo = 2 * (L - 1) ** 2, hi = 2 * L ** 2;
-  let rank = RANKS[0][1];
-  for (const [l, r] of RANKS) if (L >= l) rank = r;
-  return { L, frac: (k - lo) / (hi - lo), rank, next: hi - k };
+  const k = m / 1000, L = Math.floor(Math.sqrt(k / LVL_K)) + 1;
+  const lo = LVL_K * (L - 1) ** 2, hi = LVL_K * L ** 2;
+  let rank = RANKS[0][1], nextRank = null;
+  for (const [l, r] of RANKS) { if (L >= l) rank = r; else if (!nextRank) nextRank = [l, r, LVL_K * (l - 1) ** 2 - k]; }
+  return { L, frac: (k - lo) / (hi - lo), rank, next: hi - k, nextRank };
 }
 
 // ───────────────────────── Karte ─────────────────────────
@@ -552,6 +767,32 @@ async function initMap() {
     layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ff3df2', 'line-width': w(2, 3.5, 6, 11) } });
   map.addLayer({ id: 'route-stops', type: 'circle', source: 'route', filter: ['==', ['geometry-type'], 'Point'],
     paint: { 'circle-radius': 6, 'circle-color': '#fff', 'circle-stroke-color': '#ff3df2', 'circle-stroke-width': 3 } });
+  // Länder- & Städtekarte
+  map.addSource('countries', { type: 'geojson', data: empty(), tolerance: 1 });
+  map.addSource('cities', { type: 'geojson', data: empty() });
+  map.addLayer({ id: 'countries-fill', type: 'fill', source: 'countries', layout: { visibility: 'none' },
+    paint: { 'fill-color': ['interpolate', ['linear'], ['get', 'e'], 0, '#1b3a6b', 100, '#2a62c9', 1000, '#00b8e6', 5000, '#00e5ff', 15000, '#b6ff3b'], 'fill-opacity': 0.38 } }, 'tracks-glow');
+  map.addLayer({ id: 'countries-line', type: 'line', source: 'countries', layout: { visibility: 'none' }, paint: { 'line-color': '#7cf8ff', 'line-width': 1, 'line-opacity': 0.6 } }, 'tracks-glow');
+  map.addLayer({ id: 'cities-pt', type: 'circle', source: 'cities', layout: { visibility: 'none' },
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['get', 'e'], 0, 3, 50, 6, 500, 10], 'circle-color': '#ffc53d', 'circle-stroke-color': '#1a1200', 'circle-stroke-width': 1.5 } });
+  // Zeitreise & ausgewählte Tour
+  map.addSource('tt', { type: 'geojson', data: empty(), tolerance: 0.5 });
+  map.addSource('tthead', { type: 'geojson', data: empty() });
+  map.addSource('sel', { type: 'geojson', data: empty() });
+  map.addLayer({ id: 'tt-glow', type: 'line', source: 'tt', layout: { 'line-cap': 'round', 'line-join': 'round', visibility: 'none' },
+    paint: { 'line-color': col, 'line-opacity': 0.35, 'line-blur': w(2, 3, 5, 8), 'line-width': w(3, 5, 11, 26) } });
+  map.addLayer({ id: 'tt', type: 'line', source: 'tt', layout: { 'line-cap': 'round', 'line-join': 'round', visibility: 'none' },
+    paint: { 'line-color': col, 'line-width': w(1.2, 2, 3.6, 9) } });
+  map.addLayer({ id: 'tt-head', type: 'circle', source: 'tthead', layout: { visibility: 'none' },
+    paint: { 'circle-radius': 8, 'circle-color': '#ff3df2', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+  map.addLayer({ id: 'sel-casing', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': w(4, 6, 9, 16), 'line-opacity': 0.9 } });
+  map.addLayer({ id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['match', ['get', 'm'], 2, COL_WALK, '#ff3df2'], 'line-width': w(2, 3.5, 6, 11) } });
+  map.on('click', 'cities-pt', e => {
+    const f = e.features[0]; if (!f) return;
+    new maplibregl.Popup({ closeButton: false }).setLngLat(f.geometry.coordinates).setHTML(`<b>${esc(f.properties.n)}</b><br>${km(f.properties.e * 1000)} km erkundet`).addTo(map);
+  });
+  map.on('move', scheduleFog);
+  window.addEventListener('resize', scheduleFog);
   map.addSource('me', { type: 'geojson', data: empty() });
   map.addLayer({ id: 'me-halo', type: 'circle', source: 'me', paint: { 'circle-radius': 18, 'circle-color': '#3d8bff', 'circle-opacity': 0.2 } });
   map.addLayer({ id: 'me', type: 'circle', source: 'me', paint: { 'circle-radius': 8, 'circle-color': '#3d8bff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
@@ -570,7 +811,7 @@ function renderNetwork() {
 }
 
 function renderDriven() {
-  if (!mapReady) return;
+  if (!mapReady || !zhActive()) return;
   const feats = [];
   const recent = Date.now() - 7 * 864e5;
   for (let w = 0; w < R.W; w++) {
@@ -597,6 +838,9 @@ function chunkLine(cFrom, cTo, recent, m = 1) {
 
 function onMapClick(e) {
   const { lng, lat } = e.lngLat;
+  if (fog.tt) return;
+  if (!zhActive()) return;
+  if (!inZh(lng, lat, 200)) return worldPopup(e);
   const s = nearestSeg(px(lng), py(lat), 0, 0, 35, true);
   let html;
   let dest = [lat, lng];
@@ -666,52 +910,111 @@ function walkCells(st, t0, lat0, lon0, t1, lat1, lon1, d, cb) {
   }
 }
 
-// Welt: einmalig besuchte Zellen (= erkundete km), Länder, Spuren für die Karte
-function computeWorld() {
-  const { t, lat, lon, n } = P;
-  const lines = [], countries = new Map(), cells = { seen: new Set(), cur: -1 }, newT = [], newL = [], byMode = [0, 0, 0];
-  let total = 0;
-  let line = null, lastAdded = null, prev = -1, trip = 0, prevMode = 0, cHint = null, cAcc = 1e9, curC = null, ce = null;
-  let x0 = 180, y0 = 90, x1 = -180, y1 = -90;
-  const endLine = () => { if (line && line.c.length > 1) lines.push(line); line = null; lastAdded = null; };
-  for (let i = 0; i < n; i++) {
-    const m = MODE[i];
+// Welt: einmalig besuchte Zellen (= erkundete km), Länder, Spuren für die Karte.
+// Wird inkrementell gerechnet: Der "Basis"-Zustand reicht bis zum Beginn des letzten Abschnitts (Pause > 10 Min) –
+// davor ändert sich nichts mehr. Bei einem Sync wird die Basis nur verlängert und der letzte Abschnitt neu gerechnet.
+const TZ = new Date().getTimezoneOffset() * 60000;
+const dayOf = t => Math.floor((t - TZ) / 864e5);   // lokaler Kalendertag (Sommerzeit egal)
+const BIN = 0.02; // Grob-Raster (~2 km) für Städte, Nebel bei kleinem Zoom, Jahresbilder
+const binKey = (lat, lon) => (Math.floor(lat / BIN) + 5000) * 20000 + (Math.floor(lon / BIN) + 10000);
+const binLat = k => (Math.floor(k / 20000) - 5000 + 0.5) * BIN, binLon = k => (k % 20000 - 10000 + 0.5) * BIN;
+let WB = null; // { st, S } – Basis-Zustand bis Punkt-Index S (exklusiv)
+
+function worldInit() {
+  return { lines: [], countries: new Map(), seen: new Set(), cur: -1, newT: [], newL: [], byMode: [0, 0, 0], total: 0,
+    line: null, lastAdded: -1, prev: -1, trip: 0, prevMode: 0, cHint: null, cAcc: 1e9, curC: null, ce: null,
+    x0: 180, y0: 90, x1: -180, y1: -90, bins: new Map(), years: new Map(), dayC: new Map() };
+}
+function cloneCountry(c) { return { ...c, trips: new Set(c.trips) }; }
+// Kopie der Basis für den letzten (noch veränderlichen) Abschnitt; neue Zellen landen in einem eigenen Set
+function worldFork(base) {
+  const bs = base.seen, ov = new Set();
+  const countries = new Map();
+  for (const [k, c] of base.countries) countries.set(k, cloneCountry(c));
+  const years = new Map();
+  for (const [y, m] of base.years) years.set(y, new Map(m));
+  const dayC = new Map();
+  for (const [d, set] of base.dayC) dayC.set(d, new Set(set));
+  return { ...base, seen: { has: k => bs.has(k) || ov.has(k), add: k => ov.add(k) }, cur: -1,
+    lines: [], newT: [], newL: [], byMode: base.byMode.slice(), countries, years, dayC, bins: new Map(), line: null, lastAdded: -1,
+    ce: base.ce ? countries.get(base.ce.code || base.ce.name) || null : null };
+}
+function worldRun(st, from, to) {
+  const { t, lat, lon } = P;
+  const endLine = () => { if (st.line && st.line.c.length > 1) st.lines.push(st.line); st.line = null; st.lastAdded = -1; };
+  let m = 0;
+  const credit = (ts, L) => {
+    st.newT.push(ts); st.newL.push(L); st.byMode[m] += L; st.total += L;
+    if (st.ce) st.ce.explored += L;
+  };
+  for (let i = from; i < to; i++) {
+    m = MODE[i];
     if (!m) continue;
+    const prev = st.prev;
     if (prev >= 0) {
       const dt = t[i] - t[prev], p = PRM[m];
-      if (dt > TRIP_GAP || m !== prevMode) trip++;
+      if (dt > TRIP_GAP || m !== st.prevMode) st.trip++;
       const d = haversine(lat[prev], lon[prev], lat[i], lon[i]);
       const v = d / (dt / 1000);
       const moving = dt > 0 && dt <= Math.max(p.gapT, 5 * 60e3) && d <= Math.max(p.gapD, 5000) && v >= p.minV && v <= p.maxV;
       if (moving) {
-        if (lon[i] < x0) x0 = lon[i]; if (lon[i] > x1) x1 = lon[i]; if (lat[i] < y0) y0 = lat[i]; if (lat[i] > y1) y1 = lat[i];
-        cAcc += d;
-        if (cAcc >= 500 || !curC) {
-          curC = countryAt(lon[i], lat[i], cHint) || curC; cHint = curC; cAcc = 0;
-          ce = null;
-          if (curC) {
-            ce = countries.get(curC.c || curC.n);
-            if (!ce) countries.set(curC.c || curC.n, ce = { name: curC.n, code: curC.c, dist: 0, explored: 0, walk: 0, drive: 0, trips: new Set() });
+        if (lon[i] < st.x0) st.x0 = lon[i]; if (lon[i] > st.x1) st.x1 = lon[i]; if (lat[i] < st.y0) st.y0 = lat[i]; if (lat[i] > st.y1) st.y1 = lat[i];
+        st.cAcc += d;
+        if (st.cAcc >= 500 || !st.curC) {
+          st.curC = countryAt(lon[i], lat[i], st.cHint) || st.curC; st.cHint = st.curC; st.cAcc = 0;
+          st.ce = null;
+          if (st.curC) {
+            const key = st.curC.c || st.curC.n;
+            st.ce = st.countries.get(key);
+            if (!st.ce) st.countries.set(key, st.ce = { name: st.curC.n, code: st.curC.c, dist: 0, explored: 0, walk: 0, drive: 0, trips: new Set(), first: t[i] });
           }
         }
-        if (ce) { ce.dist += d; ce[m === 2 ? 'walk' : 'drive'] += d; ce.trips.add(trip); }
-        walkCells(cells, t[prev], lat[prev], lon[prev], t[i], lat[i], lon[i], d, (ts, L) => { newT.push(ts); newL.push(L); byMode[m] += L; total += L; if (ce) ce.explored += L; });
-        // Spur zeichnen: Spaziergänge überall, Fahrten ausserhalb des Strassennetzes
-        const show = m === 2 || !(R && inRoadArea(lon[prev], lat[prev]) && inRoadArea(lon[i], lat[i]));
+        if (st.ce) {
+          st.ce.dist += d; st.ce[m === 2 ? 'walk' : 'drive'] += d; st.ce.trips.add(st.trip);
+          const y = new Date(t[i]).getFullYear();
+          let ym = st.years.get(y);
+          if (!ym) st.years.set(y, ym = new Map());
+          ym.set(st.ce.code || st.ce.name, (ym.get(st.ce.code || st.ce.name) || 0) + d);
+          const dk = dayOf(t[i]);
+          let ds = st.dayC.get(dk);
+          if (!ds) st.dayC.set(dk, ds = new Set());
+          ds.add(st.ce.code || st.ce.name);
+        }
+        const before = st.total;
+        walkCells(st, t[prev], lat[prev], lon[prev], t[i], lat[i], lon[i], d, credit);
+        if (st.total > before) { const bk = binKey(lat[i], lon[i]); st.bins.set(bk, (st.bins.get(bk) || 0) + st.total - before); }
+        // Spur zeichnen: Spaziergänge überall, Fahrten ausserhalb des Zürcher Strassennetzes
+        const show = m === 2 || !(ZHC && inZh(lon[prev], lat[prev]) && inZh(lon[i], lat[i]));
         if (show) {
-          if (line && line.m !== m) endLine();
-          if (!line) { line = { m, c: [[lon[prev], lat[prev]]] }; lastAdded = prev; }
-          if (haversine(lat[lastAdded], lon[lastAdded], lat[i], lon[i]) >= (m === 2 ? 10 : 25)) { line.c.push([lon[i], lat[i]]); lastAdded = i; }
+          if (st.line && st.line.m !== m) endLine();
+          if (!st.line) { st.line = { m, t: t[prev], c: [[lon[prev], lat[prev]]] }; st.lastAdded = prev; }
+          if (haversine(lat[st.lastAdded], lon[st.lastAdded], lat[i], lon[i]) >= (m === 2 ? 10 : 25)) { st.line.c.push([lon[i], lat[i]]); st.lastAdded = i; }
         } else endLine();
-      } else { cells.cur = -1; if (!(dt > 0 && dt <= 5 * 60e3 && d <= 5000)) { endLine(); curC = null; ce = null; } }
+      } else { st.cur = -1; if (!(dt > 0 && dt <= 5 * 60e3 && d <= 5000)) { endLine(); st.curC = null; st.ce = null; } }
     }
-    prev = i; prevMode = m;
+    st.prev = i; st.prevMode = m;
   }
-  endLine();
+}
+// Index ab dem sich die Berechnung noch ändern kann: Beginn des letzten Abschnitts nach einer Pause > 10 Min
+function stableIndex() {
+  const { t, n } = P;
+  for (let i = n - 1; i > 0; i--) if (t[i] - t[i - 1] > TRIP_GAP) return i;
+  return 0;
+}
+function computeWorld() {
+  if (!WB) WB = { st: worldInit(), S: 0 };
+  const S = Math.min(stableIndex(), P.n);
+  if (S > WB.S) { worldRun(WB.st, WB.S, S); WB.S = S; }
+  const base = WB.st, tail = worldFork(base);
+  worldRun(tail, WB.S, P.n);
+  // offene Linie der Basis gehört dazu (sie wird erst beim nächsten Abschnitt abgeschlossen)
+  const lines = base.lines.concat(base.line && base.line.c.length > 1 ? [base.line] : [], tail.lines, tail.line && tail.line.c.length > 1 ? [tail.line] : []);
+  let bins = base.bins;
+  if (tail.bins.size) { bins = new Map(base.bins); for (const [k, v] of tail.bins) bins.set(k, (bins.get(k) || 0) + v); }
   // newT ist zeitlich sortiert (Punkte sind sortiert) → Binärsuche möglich
-  return { lines, cells, newT, newL, byMode, total,
-    countries: [...countries.values()].sort((a, b) => b.explored - a.explored || b.dist - a.dist),
-    bounds: x1 >= x0 ? [[x0, y0], [x1, y1]] : null };
+  return { lines, cells: tail, newT: base.newT.concat(tail.newT), newL: base.newL.concat(tail.newL), byMode: tail.byMode, total: tail.total,
+    countries: [...tail.countries.values()].sort((a, b) => b.explored - a.explored || b.dist - a.dist), years: tail.years, dayC: tail.dayC, bins,
+    bounds: tail.x1 >= tail.x0 ? [[tail.x0, tail.y0], [tail.x1, tail.y1]] : null };
 }
 function haversine(lat1, lon1, lat2, lon2) {
   const r = Math.PI / 180, dLat = (lat2 - lat1) * r, dLon = (lon2 - lon1) * r;
@@ -776,7 +1079,7 @@ function findTarget(lon, lat) {
 }
 
 async function startExplore(next) {
-  if (!R) return;
+  if (!ZHC) return;
   if (!next) {
     explore = { excludeWays: new Set(), excludeNames: new Set(), origin: null };
     toast('Suche unerkundete Strasse …', 2000);
@@ -784,9 +1087,12 @@ async function startExplore(next) {
     explore.origin = pos || [map.getCenter().lng, map.getCenter().lat];
     if (!pos) toast('Kein Standort – verwende Kartenmitte', 2500);
   }
-  if (!inRoadArea(explore.origin[0], explore.origin[1], 5000)) { toast('Erkunden geht vorerst nur in Zürich + Umgebung', 4000); return; }
+  await withArea(explore.origin[0], explore.origin[1], 6000, () => showTarget());
+}
+
+function showTarget() {
   const t = findTarget(explore.origin[0], explore.origin[1]);
-  if (!t) { toast('Keine unerkundete Strasse gefunden 🎉'); return; }
+  if (!t) { toast('Keine unerkundete Strasse in der Nähe gefunden 🎉'); return; }
   explore.excludeWays.add(t.w);
   const name = R.names[R.wayName[t.w]];
   if (name) explore.excludeNames.add(name);
@@ -946,7 +1252,7 @@ async function planRoute(startLonLat, opts) {
     const d2 = (G.nX[n] - sx) ** 2 + (G.nY[n] - sy) ** 2;
     if (d2 < bd && G.fwd.start[n + 1] > G.fwd.start[n]) { bd = d2; sNode = n; }
   }
-  if (sNode < 0 || bd > 2000 ** 2) return { error: 'Routenplanung geht vorerst nur in Zürich + Umgebung.' };
+  if (sNode < 0 || bd > 2000 ** 2) return { error: 'Kein Strassennetz in deiner Nähe gefunden.' };
 
   // Erlaubte Zielkanten (im Umkreis, ohne Autobahn falls nicht gewünscht)
   const maxR2 = opts.mode === 'radius' ? (opts.radius * 1000) ** 2 : (T * 9 / 2) ** 2;
@@ -1081,8 +1387,10 @@ async function runPlanner() {
   const start = pos || [map.getCenter().lng, map.getCenter().lat];
   if (!pos) toast('Kein Standort – plane ab Kartenmitte', 2500);
   let r;
-  try { r = await planRoute(start, { ...routeUi, back: $('rtBack').checked }); }
+  const radius = routeUi.mode === 'radius' ? routeUi.radius * 1000 + 1500 : Math.min(15000, routeUi.minutes * 60 * 9 / 2 + 1500);
+  try { r = await withArea(start[0], start[1], radius, () => planRoute(start, { ...routeUi, back: $('rtBack').checked })); }
   finally { setLoading(null); }
+  if (!r) { $('routeCard').classList.remove('hidden'); return; }
   if (r.error) { toast(r.error, 4000); $('routeCard').classList.remove('hidden'); return; }
   route = r;
   map.getSource('route').setData({ type: 'FeatureCollection', features: [
@@ -1186,7 +1494,7 @@ function onDrivePos(pos) {
     else if (haversine(drive.anchor.lat, drive.anchor.lon, lat, lon) >= Math.max(WALK_STEP, 1.5 * (acc || 0))) { from = drive.anchor; drive.anchor = { t, lat, lon }; }
     if (from && t > from.t) {
       let gained = 0, firstNew = -1, cells = 0;
-      matchPair(from.t, from.lat, from.lon, t, lat, lon, PRM[m], (ci, ts) => {
+      if (zhActive()) matchPair(from.t, from.lat, from.lon, t, lat, lon, PRM[m], (ci, ts) => {
         CM[ci] |= m;
         if (CF[ci] === 0) { CF[ci] = ts; gained += R.chunkLen[ci]; if (firstNew < 0) firstNew = ci; }
         else if (ts < CF[ci]) CF[ci] = ts;
@@ -1228,12 +1536,12 @@ async function stopDrive() {
   map.getSource('me').setData(empty());
   clearInterval(drive.saveTimer);
   if (drive.buf.t.length) {
-    await idb.addBatch(drive.buf);
+    const key = await idb.addBatch(drive.buf);
+    const fast = canAppend(drive.buf);
     batches.push(drive.buf);
-    P = buildPoints(batches);
+    P = fast ? appendPoints(drive.buf) : buildPoints(batches);
     MODE = classifyModes();
-    const buf = drive.buf;
-    if (cfg.url && cfg.token) uploadBatch(buf).catch(() => toast('Live-Tour nur lokal gespeichert (Upload fehlgeschlagen)'));
+    queueUpload(key, drive.buf);
   }
   await idb.set('liveBuf', null);
   await saveCoverage();
@@ -1244,8 +1552,9 @@ async function stopDrive() {
 }
 
 // ───────────────────────── HUD & Statistik ─────────────────────────
+let lastCov = null;
 function renderHud() {
-  const st = coverageStats(), ws = worldStats(), lv = level(ws.total);
+  const st = zhActive() ? (lastCov = coverageStats()) : lastCov || { driven: 0 }, ws = worldStats(), lv = level(ws.total);
   $('hudKm').textContent = km(ws.total);
   $('hudLvl').textContent = `LVL ${lv.L}`;
   $('hudRank').textContent = lv.rank;
@@ -1262,7 +1571,12 @@ function renderHud() {
 }
 
 function renderStats() {
-  const st = coverageStats(), ws = worldStats(), lv = level(ws.total);
+  const tabs = [['overview', 'Übersicht'], ['badges', 'Abzeichen'], ['places', 'Orte'], ['year', 'Rückblick']];
+  $('statsTabs').innerHTML = tabs.map(([id, l]) => `<button data-tab="${id}" class="${id === statsTab ? 'on' : ''}">${l}</button>`).join('');
+  $('statsBody').innerHTML = statsTab === 'badges' ? renderBadges() : statsTab === 'places' ? renderPlaces() : statsTab === 'year' ? renderYear() : renderOverview();
+}
+function renderOverview() {
+  const st = zhActive() ? coverageStats() : lastCov, ws = worldStats(), lv = level(ws.total);
   const trips = computeTrips();
   let dist = 0, walkDist = 0, moving = 0, walkTime = 0, top = 0, longest = 0, car = 0, moto = 0, nDrive = 0, nWalk = 0;
   for (const tr of trips) {
@@ -1273,7 +1587,7 @@ function renderStats() {
   }
   const tile = (v, unit, l, cls = '') => `<div class="tile ${cls}"><div class="v">${v}${unit ? `<small>${unit}</small>` : ''}</div><div class="l">${l}</div></div>`;
   let h = `<div class="hero">
-    <div class="hero-top"><span class="lvl">LVL ${lv.L}</span><span class="rank">${lv.rank}</span><span class="hero-next">noch ${km(Math.max(0, lv.next) * 1000)} km bis LVL ${lv.L + 1}</span></div>
+    <div class="hero-top"><span class="lvl">LVL ${lv.L}</span><span class="rank">${lv.rank}</span><span class="hero-next">noch ${km(Math.max(0, lv.next) * 1000)} km bis LVL ${lv.L + 1}${lv.nextRank ? ` · „${lv.nextRank[1]}“ ab LVL ${lv.nextRank[0]} (${km(lv.nextRank[2] * 1000)} km)` : ''}</span></div>
     <div class="hero-num">${km(ws.total)}<small>km erkundet</small></div>
     <div class="xp"><div class="xp-fill" style="width:${Math.min(100, 100 * lv.frac)}%"></div></div>
     <div class="hero-split">
@@ -1285,8 +1599,8 @@ function renderStats() {
   h += '<div class="tiles">';
   h += tile(`+${km(ws.week)}`, 'km', 'neu erkundet (7 Tage)');
   h += tile(`+${km(ws.month)}`, 'km', 'neu erkundet (30 Tage)');
-  if (cfg.region) h += tile(`${pct(st.driven, R.totalLen)}`, '%', `Kanton Zürich · ${km(st.driven)} von ${km(R.totalLen)} km Strassen${st.walked >= 100 ? ` (${km(st.walked)} km nur zu Fuss)` : ''}`, 'big');
-  if (cfg.region && R.outerLen > 0) h += tile(`${pct(st.drivenOuter, R.outerLen)}`, '%', `Umgebung (10 km um ZH) · ${km(st.drivenOuter)} von ${km(R.outerLen)} km`, 'big outer');
+  if (cfg.region && st) h += tile(`${pct(st.driven, R.totalLen)}`, '%', `Kanton Zürich · ${km(st.driven)} von ${km(R.totalLen)} km Strassen${st.walked >= 100 ? ` (${km(st.walked)} km nur zu Fuss)` : ''}`, 'big');
+  if (cfg.region && st && R.outerLen > 0) h += tile(`${pct(st.drivenOuter, R.outerLen)}`, '%', `Umgebung (10 km um ZH) · ${km(st.drivenOuter)} von ${km(R.outerLen)} km`, 'big outer');
   h += tile(km(dist), 'km', `gefahren · ${nf0.format(nDrive)} ${nDrive === 1 ? 'Fahrt' : 'Fahrten'}`, 'drive');
   h += tile(km(walkDist), 'km', `gelaufen · ${nf0.format(nWalk)} ${nWalk === 1 ? 'Spaziergang' : 'Spaziergänge'}`, 'walk');
   h += tile(dur(moving), '', 'Fahrzeit', 'drive');
@@ -1297,18 +1611,18 @@ function renderStats() {
   h += tile(`🏍️ ${km(moto)}`, 'km', 'Motorrad');
   h += '</div>';
 
-  h += '<h3>Länder</h3>';
-  if (!COUNTRIES) { h += '<div class="empty">Länder werden geladen …</div>'; loadCountries().then(() => { renderTracks(); renderHud(); renderStats(); }); }
+  h += '<h3>Top-Länder</h3>';
+  if (!COUNTRIES) { h += '<div class="empty">Länder werden geladen …</div>'; loadCountries().then(() => { WB = null; renderTracks(); renderHud(); renderStats(); }); }
   else if (!WORLD?.countries.length) h += '<div class="empty">Noch nichts erkundet.</div>';
   else {
     const maxC = Math.max(1, WORLD.countries[0].explored);
-    for (const c of WORLD.countries) {
+    for (const c of WORLD.countries.slice(0, 3)) {
       h += `<div class="cls"><div class="cls-top"><span>${flag(c.code)} ${esc(c.name)}</span><span><b>${km(c.explored)} km</b> erkundet</span></div>
         <div class="bar"><div class="bar-fill" style="width:${100 * c.explored / maxC}%"></div></div>
         <div class="cls-sub">${[c.drive >= 50 && `🚗 ${km(c.drive)} km`, c.walk >= 50 && `🚶 ${km(c.walk)} km`].filter(Boolean).join(' · ')} unterwegs · ${c.trips.size} ${c.trips.size === 1 ? 'Tour' : 'Touren'}</div></div>`;
     }
   }
-  h += '<button class="btn" id="showAll" style="width:100%;margin-top:10px">🗺️ Alles auf der Karte zeigen</button>';
+  h += '<div class="row"><button class="btn" data-tab="places" style="flex:1">🌍 Alle Orte</button><button class="btn" id="showAll" style="flex:1">🗺️ Karte</button><button class="btn" id="openTT" style="flex:1">⏪ Zeitreise</button></div>';
 
   h += '<h3>Neu erkundet pro Woche (km)</h3><div class="weeks">';
   const maxW = Math.max(1, ...ws.weeks);
@@ -1320,7 +1634,7 @@ function renderStats() {
   h += '</div>';
 
   if (cfg.region) h += '<h3>Nach Strassentyp (Kanton Zürich)</h3>';
-  if (cfg.region) for (const [label, cls] of GROUPS) {
+  if (cfg.region && st) for (const [label, cls] of GROUPS) {
     let tot = 0, drv = 0;
     for (const c of cls) { tot += R.classLen[c]; drv += st.classDriven[c]; }
     h += `<div class="cls"><div class="cls-top"><span>${label}</span><span>${pct(drv, tot)} % · ${km(drv)}/${km(tot)} km</span></div>
@@ -1336,11 +1650,11 @@ function renderStats() {
       ? `${km(tr.dist)} km · ${dur(tr.moving)} · ${tr.moving ? nf1.format(tr.dist / tr.moving * 3600) : '–'} km/h`
       : `${km(tr.dist)} km · ${dur(tr.moving)} · ${tr.gps ? `max ${nf0.format(tr.top * 3.6)}` : `Ø ${tr.moving ? nf0.format(tr.dist / tr.moving * 3600) : '–'}`} km/h`;
     h += `<div class="trip ${walk ? 'walk' : 'drive'}">${walk ? `<span class="veh">${icon}</span>` : `<button class="veh" data-trip="${tr.start}" data-end="${tr.end}" title="Fahrzeug wechseln">${icon}</button>`}
-      <div class="trip-main"><div class="trip-date">${dateFmt.format(tr.start)}</div>
+      <div class="trip-main" data-open="${tr.start}"><div class="trip-date">${dateFmt.format(tr.start)}</div>
       <div class="trip-meta">${timeFmt.format(tr.start)}–${timeFmt.format(tr.end)} · ${meta}</div></div>
-      <div class="trip-new">${tr.newLen >= 10 ? `+${km(tr.newLen)} km` : '–'}</div></div>`;
+      <div class="trip-new" data-open="${tr.start}">${tr.newLen >= 10 ? `+${km(tr.newLen)} km` : '–'}</div></div>`;
   }
-  $('statsBody').innerHTML = h;
+  return h;
 }
 
 async function toggleVehicle(start, end) {
@@ -1350,7 +1664,7 @@ async function toggleVehicle(start, end) {
   for (const k of old) delete tags[k];
   if (v) tags[tr.start] = v; else delete tags[tr.start];
   await idb.set('tags', tags);
-  renderStats();
+  if (!$('panel-stats').classList.contains('hidden')) renderStats();
   if (cfg.url && cfg.token) {
     const put = (s, veh) => api('/api/tags', { method: 'PUT', body: JSON.stringify({ start: s, vehicle: veh }) });
     Promise.all([put(tr.start, v), ...old.map(k => put(+k, null))]).catch(() => toast('Fahrzeug konnte nicht synchronisiert werden'));
@@ -1374,7 +1688,10 @@ let syncing = false;
 async function sync(manual) {
   if (!cfg.url || !cfg.token || syncing) return;
   syncing = true;
+  let hideChanged = false;
   try {
+    await migrateUploads();
+    flushUploads();
     let after = (await idb.get('lastId')) || 0;
     const got = [];
     for (;;) {
@@ -1397,18 +1714,23 @@ async function sync(manual) {
     } catch {} // alter Worker ohne /api/chunks
     try {
       const r = await api('/api/tags');
+      const oldHide = JSON.stringify(HIDE);
       tags = r.tags || {};
       await idb.set('tags', tags);
+      buildHide();
+      if (JSON.stringify(HIDE) !== oldHide) hideChanged = true;
     } catch {}
     lastSync = Date.now();
     if (got.length) {
       const b = { t: [], lat: [], lon: [], acc: [], spd: [] };
       for (const p of got) { b.t.push(p[1]); b.lat.push(p[2]); b.lon.push(p[3]); b.acc.push(p[4]); b.spd.push(p[5]); }
+      b.src = 'srv';
       await idb.addBatch(b);
       await idb.set('lastId', after);
       if (gotChunks) await idb.set('lastChunk', afterChunk);
       await ingest(b);
     } else if (manual) toast('Keine neuen Punkte');
+    if (hideChanged) await rebuildAll();
     renderHud();
   } catch (e) {
     if (manual) toast(`Sync fehlgeschlagen: ${e.message}`);
@@ -1418,9 +1740,11 @@ async function sync(manual) {
 }
 
 async function ingest(b) {
+  while (regionLock) await new Promise(r => setTimeout(r, 200));
+  const fast = canAppend(b), from = fast ? stableIndex() : 0, oldMode = MODE;
   batches.push(b);
-  P = buildPoints(batches);
-  MODE = classifyModes();
+  P = fast ? appendPoints(b) : buildPoints(batches);
+  MODE = classifyModes(from, oldMode);
   let minT = Infinity;
   for (const t of b.t) if (t < minT) minT = t;
   const newly = processFrom(minT - 60e3);
@@ -1431,6 +1755,8 @@ async function ingest(b) {
   renderDataInfo();
   const gained = WORLD.total - before;
   if (gained >= 50) toast(`✦ +${km(gained)} km neu erkundet!`, 5000);
+  SEGS = null; scheduleFog(); if (cfg.layer === 'countries') renderCountryLayer();
+  setTimeout(checkBadges, 6000);
   return newly;
 }
 
@@ -1451,11 +1777,77 @@ async function importGpx(files) {
     }
     if (!b.t.length) { toast(`${f.name}: keine Punkte mit Zeitstempel`); continue; }
     total += b.t.length;
-    await idb.addBatch(b);
+    const key = await idb.addBatch(b);
     await ingest(b);
-    if (cfg.url && cfg.token) uploadBatch(b).catch(() => toast('GPX nur lokal gespeichert (Upload fehlgeschlagen)'));
+    queueUpload(key, b);
   }
   if (total) toast(`${nf0.format(total)} Punkte importiert`);
+}
+
+// Warteschlange: lokal entstandene Pakete (Live, Import, Lücken) bis zum erfolgreichen Upload merken
+let upBusy = false;
+async function queueUpload(key, b) {
+  if (key == null) return;
+  const q = (await idb.get('pendingUp')) || [];
+  if (!q.includes(key)) { q.push(key); await idb.set('pendingUp', q); }
+  flushUploads(b && { key, b });
+}
+async function flushUploads(known) {
+  if (!cfg.url || !cfg.token || upBusy) return;
+  upBusy = true;
+  try {
+    for (const key of [...((await idb.get('pendingUp')) || [])]) {
+      const b = known?.key === key ? known.b : await idb.getBatch(key);
+      if (b?.t?.length) await uploadBatch(b);
+      const q = ((await idb.get('pendingUp')) || []).filter(k => k !== key);
+      await idb.set('pendingUp', q);
+    }
+  } catch { /* nächster Sync versucht es wieder */ }
+  finally { upBusy = false; }
+}
+// Einmalig: Live-Touren aus älteren Versionen wurden nie hochgeladen. Erkennbar an Zeitstempeln mit Millisekunden
+// (Overland sendet ganze Sekunden). Doppelt hochgeladene Punkte schaden nicht (gleicher Zeitstempel = ein Punkt).
+async function migrateUploads() {
+  if ((await idb.get('upMig')) === 1) return;
+  const keys = await idb.allKeys(), q = (await idb.get('pendingUp')) || [];
+  let found = 0;
+  for (const key of keys) {
+    const b = await idb.getBatch(key);
+    if (!b || b.src || b.t.length < 10 || q.includes(key)) continue;
+    let ms = 0, syn = 0;
+    for (let i = 0; i < b.t.length; i++) { if (b.t[i] % 1000) ms++; if (isSynth(b.acc[i], b.spd[i])) syn++; }
+    if (ms >= 0.6 * b.t.length && syn < 0.5 * b.t.length) { q.push(key); found += b.t.length; }
+  }
+  await idb.set('pendingUp', q);
+  await idb.set('upMig', 1);
+  if (found) { toast(`☁️ ${nf0.format(found)} Punkte alter Live-Touren werden hochgeladen`, 4000); flushUploads(); }
+}
+
+// ── Touren ausblenden (synchronisiert über die Fahrzeug-Tags, negativer Schlüssel) ──
+async function hideRange(a, b, silent) {
+  a = Math.round(a); b = Math.round(b);
+  tags[-a] = `hide:${b}`;
+  await idb.set('tags', tags);
+  if (cfg.url && cfg.token) api('/api/tags', { method: 'PUT', body: JSON.stringify({ start: -a, vehicle: `hide:${b}` }) }).catch(() => toast('Ausblenden nur lokal (Server nicht erreichbar)'));
+  if (!silent) await rebuildAll();
+}
+async function unhideRange(a) {
+  delete tags[-a];
+  await idb.set('tags', tags);
+  if (cfg.url && cfg.token) api('/api/tags', { method: 'PUT', body: JSON.stringify({ start: -a, vehicle: null }) }).catch(() => {});
+  await rebuildAll();
+}
+async function rebuildAll() {
+  while (regionLock) await new Promise(r => setTimeout(r, 100));
+  setLoading('Wird neu berechnet …'); await tick();
+  try {
+    buildHide();
+    P = buildPoints(batches); MODE = classifyModes();
+    CF = ZHC.CF = new Float64Array(R.C); CM = ZHC.CM = new Uint8Array(R.C); processFrom(-Infinity); await saveCoverage();
+    REGION = null; SEGS = null;
+    renderDriven(); renderTracks(); renderHud(); renderDataInfo();
+    if (!$('panel-stats').classList.contains('hidden')) renderStats();
+  } finally { setLoading(null); }
 }
 
 async function uploadBatch(b) {
@@ -1640,7 +2032,7 @@ function findGaps(done) {
     if (acc[i] > GAP.maxAcc) continue;
     if (prev >= 0) {
       const dt = t[i] - t[prev];
-      if (dt >= GAP.minDt && dt <= GAP.maxDt && !done.has(t[prev])) {
+      if (dt >= GAP.minDt && dt <= GAP.maxDt && !done.has(t[prev]) && !hiddenOverlap(t[prev], t[i])) {
         const d = haversine(lat[prev], lon[prev], lat[i], lon[i]), v = d / (dt / 1000);
         if (d >= GAP.minD && d <= GAP.maxD && v >= GAP.minV && v <= GAP.maxV)
           out.push({ t0: t[prev], t1: t[i], a: [lon[prev], lat[prev]], b: [lon[i], lat[i]], d });
@@ -1713,9 +2105,9 @@ async function fillGaps() {
     }
     await idb.set('gapsDone', [...done]);
     if (!b.t.length) return;
-    await idb.addBatch(b);
+    const key = await idb.addBatch(b);
     await ingest(b);
-    if (cfg.url && cfg.token) uploadBatch(b).catch(() => {});
+    queueUpload(key, b);
     toast(`🧩 ${ok} ${ok === 1 ? 'Lücke' : 'Lücken'} gefüllt · ${km(dist)} km ergänzt`, 5000);
     if (gaps.length > todo.length) setTimeout(fillGaps, 3000);
   } finally { gapBusy = false; }
@@ -1742,26 +2134,573 @@ async function importPhotos(file) {
     }
   } finally { setLoading(null); }
   if (!b.t.length) { toast('Keine plausiblen Autofahrten gefunden', 4000); return; }
-  await idb.addBatch(b);
+  const key = await idb.addBatch(b);
   await ingest(b);
-  if (cfg.url && cfg.token) uploadBatch(b).catch(() => toast('Nur lokal gespeichert (Upload fehlgeschlagen)'));
+  queueUpload(key, b);
   const skip = skipped.walk + skipped.gap + skipped.far + why.noroute + why.detour + why.slow + why.error;
   const msg = `${photos.length} Fotos · ${stays} Orte → ${ok} Fahrten (${km(dist)} km) rekonstruiert, ${skip} übersprungen`;
   $('photoInfo').textContent = `${msg}. Übersprungen: ${skipped.walk} zu kurz, ${skipped.gap} zu lange Pause, ${skipped.far + why.detour} zu weit/Umweg, ${why.slow} zu schnell für Auto (Flug/Zug), ${why.noroute + why.error} ohne Route.`;
   toast(`${ok} Fahrten aus Fotos rekonstruiert`, 5000);
 }
 
+// ───────────────────────── Städte & Kontinente ─────────────────────────
+let CITIES = null, citiesLoading = null, CITY_VISITS = null;
+function loadCities() {
+  if (!citiesLoading) citiesLoading = fetch('geo/cities.json').then(r => r.json()).then(d => {
+    CITIES = { list: d.cities.map((c, i) => ({ id: i, name: c[0], iso: c[1], lat: c[2], lon: c[3], pop: c[4], r: cityR(c[4]) })), continents: d.continents };
+    CITY_VISITS = null;
+    return CITIES;
+  }).catch(() => null);
+  return citiesLoading;
+}
+// Stadtradius (m) aus der Einwohnerzahl: 50'000 → ~2 km, 1 Mio → ~7 km, 10 Mio → 15 km
+function cityR(pop) { return Math.min(15000, Math.max(1800, 700 * Math.sqrt(pop / 1e4) + 900)); }
+// Besuchte Städte: erkundete Meter in Grob-Rasterfeldern innerhalb des Stadtradius
+function cityVisits() {
+  if (!CITIES || !WORLD) return [];
+  if (CITY_VISITS && CITY_VISITS.total === WORLD.total) return CITY_VISITS.list;
+  const grid = new Map();
+  for (const c of CITIES.list) {
+    const k = Math.floor(c.lat * 2) * 1000 + Math.floor(c.lon * 2);
+    let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(c);
+  }
+  const acc = new Map();
+  for (const [bk, m] of WORLD.bins) {
+    const la = binLat(bk), lo = binLon(bk), gy = Math.floor(la * 2), gx = Math.floor(lo * 2);
+    for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
+      const a = grid.get((gy + oy) * 1000 + gx + ox); if (!a) continue;
+      for (const c of a) if (haversine(la, lo, c.lat, c.lon) <= c.r + 700) acc.set(c, (acc.get(c) || 0) + m);
+    }
+  }
+  const list = [...acc].filter(([, m]) => m >= 300).map(([c, m]) => ({ c, m })).sort((a, b) => b.m - a.m);
+  CITY_VISITS = { total: WORLD.total, list };
+  return list;
+}
+function continentsOf(countries) {
+  const set = new Set();
+  if (CITIES) for (const c of countries) { const k = CITIES.continents[c.code]; if (k) set.add(k); }
+  return set;
+}
+// Anteil erkundeter Strassen einer Stadt (lädt die Strassen von OpenStreetMap, Ergebnis wird gespeichert)
+async function cityPct(c) {
+  const res = await withArea(c.lon, c.lat, c.r, () => {
+    let tot = 0, got = 0;
+    for (let k = 0; k < R.C; k++) {
+      const s0 = R.chunkSeg0[k];
+      const lon = ux(R.SAX[s0]), lat = uy(R.SAY[s0]);
+      if (haversine(lat, lon, c.lat, c.lon) > c.r) continue;
+      tot += R.chunkLen[k]; if (CF[k]) got += R.chunkLen[k];
+    }
+    return { tot, got };
+  });
+  if (!res || !res.tot) return null;
+  const v = { pct: 100 * res.got / res.tot, tot: res.tot, got: res.got, at: Date.now() };
+  const all = (await idb.get('cityPct')) || {};
+  all[c.id] = v; await idb.set('cityPct', all);
+  return v;
+}
+
+// ───────────────────────── Abzeichen ─────────────────────────
+const BADGES = [
+  { id: 'km', icon: '🛣️', name: 'Strassenfresser', unit: 'km', desc: 'neue km erkundet', tiers: [10, 100, 1000, 5000, 10000, 40075, 100000, 245000], v: S => S.km },
+  { id: 'countries', icon: '🌍', name: 'Grenzgänger', desc: 'Länder bereist', tiers: [2, 5, 10, 25, 50, 100], v: S => S.countries },
+  { id: 'continents', icon: '🗺️', name: 'Kontinentalspringer', desc: 'Kontinente', tiers: [2, 3, 4, 5, 6], v: S => S.continents },
+  { id: 'land', icon: '🏁', name: 'Landeskenner', unit: 'km', desc: 'km erkundet in einem einzigen Land', tiers: [100, 1000, 5000, 10000, 25000], v: S => S.maxCountry },
+  { id: 'cities', icon: '🏙️', name: 'Städtesammler', desc: 'Städte besucht', tiers: [5, 25, 100, 250, 500], v: S => S.cities },
+  { id: 'walk', icon: '🚶', name: 'Fusssoldat', unit: 'km', desc: 'km zu Fuss erkundet', tiers: [10, 50, 100, 500, 1000], v: S => S.walk },
+  { id: 'longwalk', icon: '🥾', name: 'Langstreckenläufer', unit: 'km', desc: 'km in einem Spaziergang', tiers: [5, 10, 21.1, 42.2], v: S => S.longWalk },
+  { id: 'roadtrip', icon: '🚀', name: 'Roadtrip', unit: 'km', desc: 'km in einer einzigen Fahrt', tiers: [300, 600, 1000], v: S => S.longDrive },
+  { id: 'week', icon: '🔥', name: 'Wochenkrieger', unit: 'km', desc: 'neue km in 7 Tagen', tiers: [100, 500, 1000, 2500, 5000], v: S => S.bestWeek },
+  { id: 'streak', icon: '📆', name: 'Dranbleiber', desc: 'Tage in Folge mit neuen km', tiers: [3, 7, 14, 30, 60], v: S => S.streak },
+  { id: 'triple', icon: '🛂', name: 'Dreiländereck', desc: 'Länder an einem Tag', tiers: [2, 3, 4], v: S => S.dayCountries },
+  { id: 'night', icon: '🌙', name: 'Nachteule', desc: 'Fahrten zwischen 0 und 4 Uhr', tiers: [1, 10, 50], v: S => S.night },
+  { id: 'early', icon: '🌅', name: 'Frühaufsteher', desc: 'Touren vor 6 Uhr gestartet', tiers: [1, 10, 50], v: S => S.early },
+  { id: 'tropic', icon: '🌴', name: 'Wendekreis', desc: 'südlich des nördlichen Wendekreises (23,4° N)', tiers: [1], v: S => S.minLat < 23.44 ? 1 : 0 },
+  { id: 'south', icon: '🧭', name: 'Südhalbkugel', desc: 'südlich des Äquators', tiers: [1], v: S => S.minLat < 0 ? 1 : 0 },
+  { id: 'polar', icon: '🐧', name: 'Polarkreis', desc: 'nördlich des Polarkreises (66,6° N)', tiers: [1], v: S => S.maxLat > 66.56 ? 1 : 0 },
+  { id: 'meridian', icon: '📍', name: 'Nullmeridian', desc: 'östlich und westlich von Greenwich', tiers: [1], v: S => S.minLon < 0 && S.maxLon > 0 ? 1 : 0 },
+  { id: 'zh', icon: '🏔️', name: 'Zürich-Kenner', unit: '%', desc: '% der Strassen im Kanton Zürich', tiers: [10, 25, 50, 75, 90], v: S => S.zhPct, region: true },
+];
+
+function badgeStats() {
+  const W = WORLD, ws = worldStats(), trips = computeTrips();
+  const S = { km: ws.total / 1000, countries: W?.countries.length || 0, continents: continentsOf(W?.countries || []).size,
+    maxCountry: (W?.countries[0]?.explored || 0) / 1000, cities: cityVisits().length, walk: ws.walk / 1000,
+    longWalk: 0, longDrive: 0, night: 0, early: 0, bestWeek: 0, streak: 0, dayCountries: 0,
+    minLat: W?.bounds ? W.bounds[0][1] : 90, maxLat: W?.bounds ? W.bounds[1][1] : -90,
+    minLon: W?.bounds ? W.bounds[0][0] : 180, maxLon: W?.bounds ? W.bounds[1][0] : -180,
+    zhPct: ZHC && lastCov ? 100 * lastCov.driven / ZHC.R.totalLen : 0 };
+  for (const tr of trips) {
+    const h = new Date(tr.start).getHours();
+    if (tr.mode === 2) S.longWalk = Math.max(S.longWalk, tr.dist / 1000);
+    else { S.longDrive = Math.max(S.longDrive, tr.dist / 1000); if (h < 4) S.night++; }
+    if (h >= 3 && h < 6) S.early++;
+  }
+  // neue km pro Tag → beste 7 Tage, längste Serie
+  const days = new Map();
+  if (W) for (let k = 0; k < W.newT.length; k++) { const d = dayOf(W.newT[k]); days.set(d, (days.get(d) || 0) + W.newL[k]); }
+  const ds = [...days.keys()].sort((a, b) => a - b);
+  let run = 0, prevD = null;
+  for (const d of ds) {
+    if (days.get(d) < 1000) { run = 0; prevD = null; continue; }
+    run = prevD != null && d === prevD + 1 ? run + 1 : 1; prevD = d;
+    S.streak = Math.max(S.streak, run);
+    let w = 0; for (let k = 0; k < 7; k++) w += days.get(d - k) || 0;
+    S.bestWeek = Math.max(S.bestWeek, w / 1000);
+  }
+  if (W) for (const set of W.dayC.values()) S.dayCountries = Math.max(S.dayCountries, set.size);
+  return S;
+}
+function badgeState(S) {
+  return BADGES.filter(b => !b.region || cfg.region).map(b => {
+    const v = b.v(S) || 0;
+    let tier = 0; while (tier < b.tiers.length && v >= b.tiers[tier]) tier++;
+    const lo = tier ? b.tiers[tier - 1] : 0, hi = b.tiers[tier];
+    return { b, v, tier, max: b.tiers.length, frac: hi == null ? 1 : (v - lo) / (hi - lo), next: hi };
+  });
+}
+const fmtB = (v, b) => b.unit === 'km' ? `${nf0.format(v)} km` : b.unit === '%' ? `${nf1.format(v)} %` : nf0.format(v);
+// Neu erreichte Stufen melden (beim ersten Mal still speichern)
+async function checkBadges() {
+  if (!WORLD || !COUNTRIES) return;
+  await loadCities();
+  const st = badgeState(badgeStats());
+  const saved = await idb.get('badges');
+  const now = {};
+  for (const x of st) now[x.b.id] = x.tier;
+  await idb.set('badges', now);
+  if (!saved) return;
+  const up = st.filter(x => x.tier > (saved[x.b.id] || 0));
+  if (up.length) {
+    const x = up[0];
+    toast(`🏅 ${x.b.icon} ${x.b.name}${x.max > 1 ? ` · Stufe ${x.tier}` : ''} freigeschaltet!${up.length > 1 ? ` (+${up.length - 1})` : ''}`, 6000);
+  }
+}
+
+// ───────────────────────── Spur-Segmente (Zeitreise, Nebel, Tour, Jahresbild) ─────────────────────────
+let SEGS = null;
+function buildSegs() {
+  if (SEGS && SEGS.n === P.n) return SEGS;
+  const { t, lat, lon, n } = P;
+  const list = [];
+  let seg = null, prev = -1, last = -1;
+  const close = () => { if (seg && seg.c.length > 1) list.push(seg); seg = null; };
+  for (let i = 0; i < n; i++) {
+    const m = MODE[i];
+    if (!m) continue;
+    if (prev >= 0) {
+      const dt = t[i] - t[prev], p = PRM[m], d = haversine(lat[prev], lon[prev], lat[i], lon[i]), v = d / (dt / 1000);
+      const moving = dt > 0 && dt <= Math.max(p.gapT, 5 * 60e3) && d <= Math.max(p.gapD, 5000) && v >= p.minV && v <= p.maxV;
+      if (!moving || (seg && seg.m !== m) || (seg && seg.c.length >= 80)) {
+        const keep = moving && seg ? seg.c[seg.c.length - 1] : null;
+        close();
+        if (keep) { seg = { m, t: t[prev], c: [keep], b: [keep[0], keep[1], keep[0], keep[1]] }; last = prev; }
+      }
+      if (moving) {
+        if (!seg) { seg = { m, t: t[prev], c: [[lon[prev], lat[prev]]], b: [lon[prev], lat[prev], lon[prev], lat[prev]] }; last = prev; }
+        if (haversine(lat[last], lon[last], lat[i], lon[i]) >= (m === 2 ? 10 : 25)) {
+          seg.c.push([lon[i], lat[i]]); last = i; seg.te = t[i];
+          const b = seg.b; if (lon[i] < b[0]) b[0] = lon[i]; if (lat[i] < b[1]) b[1] = lat[i]; if (lon[i] > b[2]) b[2] = lon[i]; if (lat[i] > b[3]) b[3] = lat[i];
+        }
+      }
+    }
+    prev = i;
+  }
+  close();
+  SEGS = { n: P.n, list };
+  return SEGS;
+}
+
+// ───────────────────────── Nebel-Modus ─────────────────────────
+// Die Welt ist dunkel – nur wo du warst, ist sie aufgedeckt (Canvas über der Karte, "ausradiert" entlang der Spuren)
+const fog = { on: false, cv: null, raf: 0, tt: false };
+function mPerPx(lat, z) { return 40075016.7 * Math.cos(lat * Math.PI / 180) / (512 * 2 ** z); }
+function setFog(on) {
+  fog.on = on;
+  if (!fog.cv) { fog.cv = document.createElement('canvas'); fog.cv.id = 'fog'; document.body.appendChild(fog.cv); }
+  fog.cv.classList.toggle('hidden', !on);
+  if (on) drawFog();
+}
+function scheduleFog() { if (fog.on && !fog.raf) fog.raf = requestAnimationFrame(() => { fog.raf = 0; drawFog(); }); }
+function drawFog() {
+  if (!fog.on || !mapReady) return;
+  const cv = fog.cv, dpr = Math.min(2, window.devicePixelRatio || 1), W = innerWidth, H = innerHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.globalCompositeOperation = 'source-over';
+  g.clearRect(0, 0, W, H);
+  const grad = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.75);
+  grad.addColorStop(0, 'rgba(10,14,26,0.86)'); grad.addColorStop(1, 'rgba(4,6,12,0.95)');
+  g.fillStyle = grad; g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'destination-out';
+  const z = map.getZoom(), c = map.getCenter(), mpp = mPerPx(c.lat, z);
+  const bnd = map.getBounds(), pad = 0.2 * (bnd.getEast() - bnd.getWest());
+  const x0 = bnd.getWest() - pad, x1 = bnd.getEast() + pad, y0 = bnd.getSouth() - pad, y1 = bnd.getNorth() + pad;
+  if (z < 9 && WORLD) {
+    const r = Math.max(2.5, 1600 / mpp);
+    g.fillStyle = '#000';
+    for (const k of WORLD.bins.keys()) {
+      const la = binLat(k), lo = binLon(k);
+      if (lo < x0 || lo > x1 || la < y0 || la > y1) continue;
+      const p = map.project([lo, la]);
+      g.beginPath(); g.arc(p.x, p.y, r, 0, 6.2832); g.fill();
+    }
+  } else {
+    const segs = buildSegs().list;
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    const passes = [[Math.max(10, 260 / mpp), 'rgba(0,0,0,0.35)'], [Math.max(5, 120 / mpp), '#000']];
+    for (const [w, col] of passes) {
+      g.lineWidth = w; g.strokeStyle = col;
+      g.beginPath();
+      for (const s of segs) {
+        if (s.b[2] < x0 || s.b[0] > x1 || s.b[3] < y0 || s.b[1] > y1) continue;
+        for (let i = 0; i < s.c.length; i++) { const p = map.project(s.c[i]); if (i) g.lineTo(p.x, p.y); else g.moveTo(p.x, p.y); }
+      }
+      g.stroke();
+    }
+  }
+}
+
+// ───────────────────────── Karten-Ebenen: Länder & Städte ─────────────────────────
+function setLayerMode(mode) {
+  cfg.layer = mode; saveCfg();
+  setFog(mode === 'fog');
+  const showC = mode === 'countries';
+  if (mapReady) for (const id of ['countries-fill', 'countries-line', 'cities-pt']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', showC ? 'visible' : 'none');
+  if (showC) renderCountryLayer();
+  document.querySelectorAll('#layerCard [data-layer]').forEach(b => b.classList.toggle('on', b.dataset.layer === mode));
+}
+async function renderCountryLayer() {
+  if (!mapReady) return;
+  await loadCountries(); await loadCities();
+  if (!WORLD || !COUNTRIES) return;
+  const ex = new Map(WORLD.countries.map(c => [c.code || c.name, c.explored]));
+  const feats = [];
+  for (const c of COUNTRIES) {
+    const e = ex.get(c.c || c.n);
+    if (!e) continue;
+    feats.push({ type: 'Feature', properties: { n: c.n, e: e / 1000 }, geometry: { type: 'MultiPolygon', coordinates: c.p } });
+  }
+  map.getSource('countries').setData({ type: 'FeatureCollection', features: feats });
+  map.getSource('cities').setData({ type: 'FeatureCollection', features: cityVisits().map(v => ({ type: 'Feature',
+    properties: { n: v.c.name, e: v.m / 1000, id: v.c.id }, geometry: { type: 'Point', coordinates: [v.c.lon, v.c.lat] } })) });
+}
+function worldPopup(e) {
+  const { lng, lat } = e.lngLat;
+  let seen = false;
+  if (WORLD) {
+    const d = 40 / 111320;
+    for (const oy of [-d, 0, d]) for (const ox of [-d, 0, d]) if (WORLD.cells.seen.has(worldCell(lat + oy, lng + ox / Math.cos(lat * Math.PI / 180)))) seen = true;
+  }
+  const c = countryAt(lng, lat);
+  const html = `<b>${c ? `${flag(c.c)} ${esc(c.n)}` : 'Unbekanntes Gebiet'}</b><br>${seen ? '<span class="ok">Hier warst du schon</span>' : '<span style="color:#ffb300">Noch nicht erkundet</span>'}
+    <br><a class="btn primary" style="margin-top:8px;padding:7px 10px" href="${navUrl(lat, lng)}" target="_blank" rel="noopener">Hierhin navigieren</a>`;
+  new maplibregl.Popup({ closeButton: false, maxWidth: '260px' }).setLngLat(e.lngLat).setHTML(html).addTo(map);
+}
+
+// ───────────────────────── Zeitreise ─────────────────────────
+const tt = { on: false, play: false, T: 0, a: 0, b: 0, speed: 1, raf: 0, lastF: 0, follow: true };
+function openTimeTravel(a, b) {
+  const segs = buildSegs().list;
+  if (!segs.length) { toast('Noch keine Spuren'); return; }
+  closePanels();
+  tt.on = true; fog.tt = true;
+  tt.a = a ?? segs[0].t; tt.b = b ?? (segs[segs.length - 1].te || segs[segs.length - 1].t);
+  tt.T = a != null ? tt.a : tt.a; tt.speed = 1;
+  map.getSource('tt').setData({ type: 'FeatureCollection', features: segs.filter(s => (s.te || s.t) >= tt.a && s.t <= tt.b)
+    .map(s => ({ type: 'Feature', properties: { t: s.t, m: s.m }, geometry: { type: 'LineString', coordinates: s.c } })) });
+  for (const id of ['tracks', 'tracks-glow', 'driven', 'driven-glow']) map.setLayoutProperty(id, 'visibility', 'none');
+  for (const id of ['tt', 'tt-glow', 'tt-head']) map.setLayoutProperty(id, 'visibility', 'visible');
+  document.body.classList.add('timetravel');
+  $('ttSpeed').textContent = '1×';
+  ttSet(tt.a);
+  ttPlay(true);
+}
+function closeTimeTravel() {
+  ttPlay(false);
+  tt.on = false; fog.tt = false;
+  for (const id of ['tracks', 'tracks-glow', 'driven', 'driven-glow']) map.setLayoutProperty(id, 'visibility', 'visible');
+  for (const id of ['tt', 'tt-glow', 'tt-head']) map.setLayoutProperty(id, 'visibility', 'none');
+  document.body.classList.remove('timetravel');
+}
+function ttSet(T) {
+  tt.T = Math.max(tt.a, Math.min(tt.b, T));
+  map.setFilter('tt', ['<=', ['get', 't'], tt.T]);
+  map.setFilter('tt-glow', ['<=', ['get', 't'], tt.T]);
+  const i = Math.min(P.n - 1, Math.max(0, lowerBound(P.t, P.n, tt.T) - 1));
+  const head = [P.lon[i], P.lat[i]];
+  map.getSource('tthead').setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: head } });
+  $('ttDate').textContent = `${dateFmt.format(tt.T)} · ${timeFmt.format(tt.T)}`;
+  $('ttRange').value = Math.round(1000 * (tt.T - tt.a) / Math.max(1, tt.b - tt.a));
+  return head;
+}
+function ttPlay(on) {
+  tt.play = on; $('ttPlay').textContent = on ? '❚❚' : '▶';
+  cancelAnimationFrame(tt.raf);
+  if (!on) return;
+  tt.lastF = performance.now();
+  const step = now => {
+    if (!tt.play) return;
+    const dtf = (now - tt.lastF) / 1000; tt.lastF = now;
+    // Grundtempo: ganze Spanne in ~40 s, aber nie langsamer als 1 Tag/s bei langen Spannen
+    const span = tt.b - tt.a, base = Math.max(span / 40, 600e3);
+    const T = tt.T + base * tt.speed * dtf;
+    const head = ttSet(T);
+    if (tt.follow && now - (tt.lastPan || 0) > 400) { tt.lastPan = now; map.easeTo({ center: head, duration: 400 }); }
+    if (T >= tt.b) { ttPlay(false); return; }
+    tt.raf = requestAnimationFrame(step);
+  };
+  tt.raf = requestAnimationFrame(step);
+}
+
+// ───────────────────────── Tour-Details ─────────────────────────
+let selTrip = null;
+function tripPoints(tr) {
+  const i0 = lowerBound(P.t, P.n, tr.start), i1 = lowerBound(P.t, P.n, tr.end + 1);
+  const idx = [];
+  for (let i = i0; i < i1; i++) if (MODE[i] === tr.mode) idx.push(i);
+  return idx;
+}
+function openTrip(start) {
+  const tr = computeTrips().find(x => x.start === +start);
+  if (!tr) return;
+  closePanels();
+  selTrip = tr;
+  const idx = tripPoints(tr), { t, lat, lon, spd, acc } = P;
+  const coords = idx.map(i => [lon[i], lat[i]]);
+  map.getSource('sel').setData({ type: 'Feature', properties: { m: tr.mode }, geometry: { type: 'LineString', coordinates: coords } });
+  const bb = new maplibregl.LngLatBounds(coords[0], coords[0]);
+  for (const c of coords) bb.extend(c);
+  map.fitBounds(bb, { padding: { top: 200, bottom: 330, left: 40, right: 40 }, maxZoom: 15, duration: 800 });
+  // Tempo-Verlauf, Pausen, Länder, rekonstruierte Teile
+  const sp = [], countries = new Set();
+  let still = 0, pauses = 0, pauseT = 0, synth = 0, synthD = 0, cAcc = 1e9, hint = null;
+  for (let k = 1; k < idx.length; k++) {
+    const i = idx[k], j = idx[k - 1], dt = (t[i] - t[j]) / 1000, d = haversine(lat[j], lon[j], lat[i], lon[i]);
+    const v = spd[i] >= 0 && !isSynth(acc[i], spd[i]) ? spd[i] : dt > 0 ? d / dt : 0;
+    if (dt > 0 && v < 80) sp.push([t[i], v]);
+    if (v < 0.7 || dt > 90) { still += dt; } else { if (still >= 120) { pauses++; pauseT += still; } still = 0; }
+    if (isSynth(acc[i], spd[i])) { synth++; synthD += d; }
+    cAcc += d;
+    if (cAcc > 2000) { cAcc = 0; const c = countryAt(lon[i], lat[i], hint); if (c) { hint = c; countries.add(c.c || c.n); } }
+  }
+  const walk = tr.mode === 2, veh = walk ? '🚶' : tagFor(tr) === 'moto' ? '🏍️' : '🚗';
+  $('tpKicker').textContent = `${veh} ${walk ? 'Spaziergang' : 'Fahrt'} · ${[...countries].map(flag).join(' ')}`;
+  $('tpTitle').textContent = `${dateFmt.format(tr.start)}`;
+  $('tpSub').textContent = `${timeFmt.format(tr.start)}–${timeFmt.format(tr.end)} Uhr`;
+  const avg = tr.moving ? tr.dist / tr.moving * 3600 : 0;
+  const cell = (v, l) => `<div><b>${v}</b><span>${l}</span></div>`;
+  $('tpStats').innerHTML = [cell(`${km(tr.dist)} km`, 'Strecke'), cell(`+${km(tr.newLen)} km`, 'neu erkundet'), cell(dur(tr.end - tr.start), 'Dauer'),
+    cell(dur(tr.moving), walk ? 'Gehzeit' : 'Fahrzeit'), cell(`${nf0.format(avg)} km/h`, 'Ø Tempo'),
+    cell(tr.gps ? `${nf0.format(tr.top * 3.6)} km/h` : '–', 'max (GPS)'), cell(`${pauses}`, pauses === 1 ? `Pause · ${dur(pauseT * 1000)}` : `Pausen${pauses ? ` · ${dur(pauseT * 1000)}` : ''}`),
+    cell(synth ? `${km(synthD)} km` : '–', 'rekonstruiert')].join('');
+  $('tpChart').innerHTML = speedChart(sp, tr);
+  $('tpVeh').classList.toggle('hidden', walk);
+  $('tpVeh').textContent = tagFor(tr) === 'moto' ? '🏍️ → 🚗' : '🚗 → 🏍️';
+  $('tpSynth').classList.toggle('hidden', !synth);
+  $('tripCard').classList.remove('hidden');
+}
+function speedChart(sp, tr) {
+  if (sp.length < 3) return '';
+  const N = 90, bins = new Float64Array(N), span = Math.max(1, tr.end - tr.start);
+  for (const [ts, v] of sp) { const k = Math.min(N - 1, Math.floor(N * (ts - tr.start) / span)); if (v > bins[k]) bins[k] = v; }
+  const mx = Math.max(...bins) || 1, H = 56;
+  const pts = [...bins].map((v, k) => `${(k / (N - 1) * 300).toFixed(1)},${(H - 4 - (v / mx) * (H - 10)).toFixed(1)}`).join(' ');
+  const col = tr.mode === 2 ? 'var(--walk)' : 'var(--accent)';
+  return `<svg viewBox="0 0 300 ${H}" preserveAspectRatio="none"><polyline points="0,${H} ${pts} 300,${H}" fill="${col}" fill-opacity=".15" stroke="none"/>
+    <polyline points="${pts}" fill="none" stroke="${col}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>
+    <div class="chart-l"><span>Tempo</span><span>max ${nf0.format(mx * 3.6)} km/h</span></div>`;
+}
+function closeTrip() {
+  selTrip = null;
+  $('tripCard').classList.add('hidden');
+  if (mapReady) map.getSource('sel').setData(empty());
+}
+// Nur die rekonstruierten Teile (Lücken-Füllungen) einer Tour ausblenden – echte GPS-Punkte bleiben
+async function removeSynth(tr) {
+  const idx = tripPoints(tr), { t, acc, spd } = P;
+  const ranges = [];
+  let a = -1;
+  for (let k = 0; k < idx.length; k++) {
+    const i = idx[k], syn = isSynth(acc[i], spd[i]);
+    if (syn && a < 0) a = t[i];
+    if (!syn && a >= 0) { ranges.push([a, t[idx[k - 1]]]); a = -1; }
+  }
+  if (a >= 0) ranges.push([a, t[idx[idx.length - 1]]]);
+  if (!ranges.length) return;
+  for (const [x, y] of ranges) await hideRange(x, y, true);
+  closeTrip();
+  await rebuildAll();
+  toast(`🧩 ${ranges.length} rekonstruierte ${ranges.length === 1 ? 'Teilstrecke' : 'Teilstrecken'} entfernt`, 4000);
+}
+
+// ───────────────────────── Jahresrückblick ─────────────────────────
+let statsTab = 'overview', reviewYear = null;
+function yearStats(y) {
+  const a = new Date(y, 0, 1).getTime(), b = new Date(y + 1, 0, 1).getTime();
+  const months = new Float64Array(12), days = new Map();
+  const nt = WORLD.newT;
+  for (let k = lowerBound(nt, nt.length, a); k < nt.length && nt[k] < b; k++) {
+    const d = new Date(nt[k]); months[d.getMonth()] += WORLD.newL[k];
+    const dk = dayOf(nt[k]); days.set(dk, (days.get(dk) || 0) + WORLD.newL[k]);
+  }
+  const trips = computeTrips().filter(tr => tr.start >= a && tr.start < b);
+  let drive = 0, walk = 0, longest = null, top = 0, nDrive = 0, nWalk = 0;
+  for (const tr of trips) {
+    if (tr.mode === 2) { walk += tr.dist; nWalk++; } else { drive += tr.dist; nDrive++; if (!longest || tr.dist > longest.dist) longest = tr; top = Math.max(top, tr.top); }
+  }
+  let bestDay = null;
+  for (const [d, m] of days) if (!bestDay || m > bestDay[1]) bestDay = [d, m];
+  const ym = WORLD.years.get(y) || new Map();
+  const countries = [...ym].sort((p, q) => q[1] - p[1]).map(([code, d]) => ({ code, d, name: WORLD.countries.find(c => (c.code || c.name) === code)?.name || code }));
+  const firstTime = WORLD.countries.filter(c => c.first >= a && c.first < b);
+  return { y, a, b, total: months.reduce((s, v) => s + v, 0), months, activeDays: [...days.values()].filter(m => m >= 500).length,
+    bestDay, trips, drive, walk, nDrive, nWalk, longest, top, countries, firstTime };
+}
+function renderYear() {
+  const years = [...new Set(WORLD.newT.length ? [new Date(WORLD.newT[0]).getFullYear(), new Date(WORLD.newT[WORLD.newT.length - 1]).getFullYear()] : [])];
+  const all = []; if (years.length) for (let y = years[years.length - 1]; y >= years[0]; y--) all.push(y);
+  if (!all.length) return '<div class="empty">Noch keine Daten.</div>';
+  if (!reviewYear || !all.includes(reviewYear)) reviewYear = all[0];
+  const Y = yearStats(reviewYear), mx = Math.max(1, ...Y.months);
+  const MON = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  let h = `<div class="chips">${all.map(y => `<button class="chip${y === reviewYear ? ' on' : ''}" data-year="${y}">${y}</button>`).join('')}</div>`;
+  h += `<div class="hero year"><div class="hero-top"><span class="lvl">${Y.y}</span><span class="rank">Dein Jahr</span></div>
+    <div class="hero-num">${km(Y.total)}<small>km neu erkundet</small></div>
+    <div class="hero-split"><div class="split"><b>🌍 ${Y.countries.length}</b><span>${Y.countries.length === 1 ? 'Land' : 'Länder'}</span></div>
+    <div class="split"><b>📆 ${Y.activeDays}</b><span>Entdeckertage</span></div><div class="split"><b>🧭 ${Y.trips.length}</b><span>Touren</span></div></div></div>`;
+  h += '<h3>Neu erkundet pro Monat</h3><div class="weeks">';
+  for (let m = 0; m < 12; m++) h += `<div class="week"><div class="wv">${Y.months[m] >= 1000 ? nf0.format(Y.months[m] / 1000) : ''}</div><div class="col" style="height:${80 * Y.months[m] / mx}%"></div><div class="wl">${MON[m]}</div></div>`;
+  h += '</div><div class="tiles" style="margin-top:12px">';
+  const tile = (v, unit, l, cls = '') => `<div class="tile ${cls}"><div class="v">${v}${unit ? `<small>${unit}</small>` : ''}</div><div class="l">${l}</div></div>`;
+  h += tile(km(Y.drive), 'km', `gefahren · ${Y.nDrive} Fahrten`, 'drive');
+  h += tile(km(Y.walk), 'km', `gelaufen · ${Y.nWalk} Spaziergänge`, 'walk');
+  if (Y.longest) h += tile(km(Y.longest.dist), 'km', `längste Fahrt · ${new Date(Y.longest.start).toLocaleDateString('de-CH')}`);
+  if (Y.bestDay) h += tile(`+${km(Y.bestDay[1])}`, 'km', `bester Tag · ${new Date(Y.bestDay[0] * 864e5 + TZ + 43200e3).toLocaleDateString('de-CH')}`);
+  if (Y.top) h += tile(nf0.format(Y.top * 3.6), 'km/h', 'Höchstgeschw. (GPS)');
+  h += tile(nf0.format(Y.firstTime.length), '', `${Y.firstTime.length === 1 ? 'Land' : 'Länder'} zum ersten Mal`);
+  h += '</div>';
+  if (Y.countries.length) {
+    h += '<h3>Länder in diesem Jahr</h3><div class="flags">';
+    for (const c of Y.countries) h += `<span class="flagchip${Y.firstTime.some(f => (f.code || f.name) === c.code) ? ' new' : ''}">${flag(c.code)} ${esc(c.name)} <small>${km(c.d)} km</small></span>`;
+    h += '</div>';
+  }
+  h += `<div class="row" style="margin-top:14px"><button class="btn primary" id="yrShare" style="flex:1">📤 Rückblick als Bild teilen</button><button class="btn" id="yrPlay">⏪ Abspielen</button></div>`;
+  return h;
+}
+async function shareYear() {
+  const Y = yearStats(reviewYear);
+  const cv = document.createElement('canvas'); cv.width = 1080; cv.height = 1350;
+  const g = cv.getContext('2d');
+  const bg = g.createLinearGradient(0, 0, 0, 1350); bg.addColorStop(0, '#0d1530'); bg.addColorStop(1, '#05070d');
+  g.fillStyle = bg; g.fillRect(0, 0, 1080, 1350);
+  // Karte des Jahres
+  const segs = buildSegs().list.filter(s => s.t >= Y.a && s.t < Y.b);
+  const box = [60, 250, 1020, 900];
+  if (segs.length) {
+    let x0 = 180, y0 = 90, x1 = -180, y1 = -90;
+    for (const s of segs) { x0 = Math.min(x0, s.b[0]); y0 = Math.min(y0, s.b[1]); x1 = Math.max(x1, s.b[2]); y1 = Math.max(y1, s.b[3]); }
+    const k = Math.cos(((y0 + y1) / 2) * Math.PI / 180);
+    const sc = Math.min((box[2] - box[0]) / Math.max(1e-4, (x1 - x0) * k), (box[3] - box[1]) / Math.max(1e-4, y1 - y0));
+    const ox = (box[0] + box[2]) / 2 - (x0 + x1) / 2 * k * sc, oy = (box[1] + box[3]) / 2 + (y0 + y1) / 2 * sc;
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    for (const [w, a] of [[9, 0.18], [3, 1]]) {
+      for (const m of [1, 2]) {
+        g.strokeStyle = m === 2 ? COL_WALK : COL_DRIVE; g.globalAlpha = a; g.lineWidth = w; g.beginPath();
+        for (const s of segs) { if (s.m !== m) continue; s.c.forEach((p, i) => { const X = ox + p[0] * k * sc, Yy = oy - p[1] * sc; if (i) g.lineTo(X, Yy); else g.moveTo(X, Yy); }); }
+        g.stroke();
+      }
+    }
+    g.globalAlpha = 1;
+  }
+  g.fillStyle = '#fff'; g.font = '900 64px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillText(`Mein Jahr ${Y.y}`, 60, 120);
+  g.fillStyle = '#00e5ff'; g.font = '800 34px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillText('STRASSENJÄGER', 60, 175);
+  g.fillStyle = '#fff'; g.font = '900 120px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillText(`${km(Y.total)} km`, 60, 1050);
+  g.fillStyle = '#8b95a8'; g.font = '700 36px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillText('neu erkundet', 60, 1100);
+  g.fillStyle = '#eef2f8'; g.font = '700 40px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillText(`🌍 ${Y.countries.length} Länder   📆 ${Y.activeDays} Tage   🧭 ${Y.trips.length} Touren`, 60, 1180);
+  g.font = '48px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillText(Y.countries.slice(0, 16).map(c => flag(c.code)).join(' '), 60, 1260);
+  const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+  const file = new File([blob], `strassenjaeger-${Y.y}.png`, { type: 'image/png' });
+  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: `Strassenjäger ${Y.y}` }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+}
+
+// ───────────────────────── Statistik: Abzeichen & Orte ─────────────────────────
+function renderBadges() {
+  if (!CITIES) { loadCities().then(() => { if (statsTab === 'badges') renderStats(); }); }
+  const st = badgeState(badgeStats());
+  const got = st.reduce((s, x) => s + x.tier, 0), all = st.reduce((s, x) => s + x.max, 0);
+  let h = `<div class="hero"><div class="hero-top"><span class="lvl">🏅</span><span class="rank">Abzeichen</span></div>
+    <div class="hero-num">${got}<small>von ${all} Stufen</small></div><div class="xp"><div class="xp-fill" style="width:${100 * got / all}%"></div></div></div><div class="badges">`;
+  for (const x of st.sort((p, q) => (q.tier > 0) - (p.tier > 0) || q.frac - p.frac)) {
+    const done = x.tier >= x.max;
+    h += `<div class="badge${x.tier ? ' got' : ''}${done ? ' done' : ''}"><div class="b-icon">${x.b.icon}</div><div class="b-main">
+      <div class="b-name">${esc(x.b.name)}${x.max > 1 ? ` <span class="b-tier">${'★'.repeat(x.tier)}${'☆'.repeat(x.max - x.tier)}</span>` : ''}</div>
+      <div class="b-desc">${done ? 'Alle Stufen geschafft' : `${fmtB(x.v, x.b)} / ${fmtB(x.next, x.b)}`} · ${esc(x.b.desc)}</div>
+      ${done ? '' : `<div class="bar"><div class="bar-fill" style="width:${Math.min(100, 100 * x.frac)}%"></div></div>`}</div></div>`;
+  }
+  return h + '</div>';
+}
+function renderPlaces() {
+  if (!CITIES || !COUNTRIES) { Promise.all([loadCities(), loadCountries()]).then(() => { if (statsTab === 'places') renderStats(); }); return '<div class="empty">Orte werden geladen …</div>'; }
+  const cs = WORLD?.countries || [];
+  const conts = continentsOf(cs), cv = cityVisits();
+  let h = `<div class="tiles"><div class="tile"><div class="v">${cs.length}</div><div class="l">Länder</div></div>
+    <div class="tile"><div class="v">${conts.size}<small>/ 7</small></div><div class="l">${[...conts].join(', ') || 'Kontinente'}</div></div>
+    <div class="tile big"><div class="v">${cv.length}</div><div class="l">Städte besucht (ab 15'000 Einw.)</div></div></div>`;
+  h += `<button class="btn" id="showCountriesMap" style="width:100%;margin-top:10px">🏳️ Länderkarte anzeigen</button>`;
+  h += '<h3>Länder</h3>';
+  if (!cs.length) h += '<div class="empty">Noch nichts erkundet.</div>';
+  const maxC = Math.max(1, cs[0]?.explored || 1);
+  for (const c of cs) {
+    h += `<div class="cls" data-country="${esc(c.code || c.name)}"><div class="cls-top"><span>${flag(c.code)} ${esc(c.name)}</span><span><b>${km(c.explored)} km</b> erkundet</span></div>
+      <div class="bar"><div class="bar-fill" style="width:${100 * c.explored / maxC}%"></div></div>
+      <div class="cls-sub">seit ${new Date(c.first).toLocaleDateString('de-CH', { month: 'short', year: 'numeric' })} · ${[c.drive >= 50 && `🚗 ${km(c.drive)} km`, c.walk >= 50 && `🚶 ${km(c.walk)} km`].filter(Boolean).join(' · ')} · ${c.trips.size} ${c.trips.size === 1 ? 'Tour' : 'Touren'}</div></div>`;
+  }
+  h += '<h3>Städte</h3>';
+  if (!cv.length) h += '<div class="empty">Noch keine Stadt besucht.</div>';
+  const pcts = placesPct || {};
+  for (const v of cv.slice(0, 200)) {
+    const p = pcts[v.c.id];
+    h += `<div class="city" data-city="${v.c.id}"><span class="c-name">${flag(v.c.iso)} ${esc(v.c.name)}</span>
+      <span class="c-km">${km(v.m)} km</span>
+      ${p ? `<span class="c-pct">${nf1.format(p.pct)} %</span>` : `<button class="c-btn" data-citypct="${v.c.id}">% berechnen</button>`}</div>`;
+  }
+  return h;
+}
+let placesPct = null;
+idbReady().then(async () => { placesPct = (await idb.get('cityPct')) || {}; });
+function idbReady() { return new Promise(r => { const k = () => idb.db ? r() : setTimeout(k, 200); k(); }); }
+
+function closePanels() {
+  document.querySelectorAll('.sheet').forEach(s => s.classList.add('hidden'));
+  closeExplore(); $('routeCard').classList.add('hidden'); $('layerCard').classList.add('hidden');
+  if (selTrip) closeTrip();
+}
+
 // ───────────────────────── Einstellungen ─────────────────────────
 function overlandUrl() {
   if (!cfg.url || !cfg.token) return '';
-  return `${cfg.url.trim().replace(/\/+$/, '')}/api/overland?token=${encodeURIComponent(cfg.token.trim())}`;
+  return `${cfg.url.trim().replace(/\/+$/, '')}/api/overland?token=${encodeURIComponent((cfg.ingest || cfg.token).trim())}`;
 }
 function fillSettings() {
-  $('cfgUrl').value = cfg.url; $('cfgToken').value = cfg.token;
+  $('cfgUrl').value = cfg.url; $('cfgToken').value = cfg.token; $('cfgIngest').value = cfg.ingest;
   $('overlandUrl').value = overlandUrl() || '(zuerst Worker-URL und Token speichern)';
   $('optGmApp').checked = cfg.gmApp; $('optMotorway').checked = cfg.motorway; $('optRegion').checked = cfg.region;
   renderBackupInfo();
   renderDataInfo();
+  renderHidden();
+}
+function renderHidden() {
+  $('hiddenList').innerHTML = HIDE.length ? HIDE.map(([a, b]) => `<div class="hid"><span>${new Date(a).toLocaleString('de-CH', { dateStyle: 'short', timeStyle: 'short' })} – ${timeFmt.format(b)}${dayOf(a) !== dayOf(b) ? ` (${new Date(b).toLocaleDateString('de-CH')})` : ''}</span><button class="btn" data-unhide="${a}">Wiederherstellen</button></div>`).join('')
+    : '<p class="hint">Nichts ausgeblendet.</p>';
 }
 function renderDataInfo() {
   const last = P.n ? `, letzter ${new Date(P.t[P.n - 1]).toLocaleString('de-CH')}` : '';
@@ -1775,8 +2714,8 @@ function randomToken() {
 function bindUi() {
   document.querySelectorAll('[data-panel]').forEach(b => b.addEventListener('click', () => {
     const id = b.dataset.panel;
-    closeExplore();
-    $('routeCard').classList.add('hidden');
+    closePanels();
+    if (tt.on) closeTimeTravel();
     if (id === 'stats') renderStats();
     if (id === 'settings') fillSettings();
     $(`panel-${id}`).classList.remove('hidden');
@@ -1790,19 +2729,65 @@ function bindUi() {
   bindRouteUi();
   $('drvStop').addEventListener('click', stopDrive);
   $('drvCenter').addEventListener('click', () => { drive.followPause = 0; if (drive.last) map.easeTo({ center: [drive.last.lon, drive.last.lat], zoom: 16 }); });
-  $('statsBody').addEventListener('click', e => {
+  $('statsTabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) { statsTab = b.dataset.tab; renderStats(); $('statsBody').scrollTop = 0; } });
+  $('statsBody').addEventListener('click', async e => {
     if (e.target.closest('#showAll')) return showAllTrips();
+    if (e.target.closest('#openTT')) return openTimeTravel();
+    if (e.target.closest('#yrShare')) return shareYear();
+    if (e.target.closest('#yrPlay')) { const Y = yearStats(reviewYear); return openTimeTravel(Y.a, Math.min(Y.b, Date.now())); }
+    if (e.target.closest('#showCountriesMap')) { closePanels(); setLayerMode('countries'); if (WORLD?.bounds) map.fitBounds(WORLD.bounds, { padding: 60, duration: 900 }); return; }
+    const tb = e.target.closest('[data-tab]'); if (tb) { statsTab = tb.dataset.tab; renderStats(); $('statsBody').scrollTop = 0; return; }
+    const yb = e.target.closest('[data-year]'); if (yb) { reviewYear = +yb.dataset.year; renderStats(); return; }
+    const pb = e.target.closest('[data-citypct]');
+    if (pb) {
+      const c = CITIES.list[+pb.dataset.citypct]; pb.textContent = '…'; pb.disabled = true;
+      const v = await cityPct(c);
+      placesPct = (await idb.get('cityPct')) || {};
+      if (v) { pb.outerHTML = `<span class="c-pct">${nf1.format(v.pct)} %</span>`; toast(`${c.name}: ${nf1.format(v.pct)} % der Strassen erkundet (${km(v.got)} von ${km(v.tot)} km)`, 5000); }
+      else pb.textContent = 'nochmal';
+      return;
+    }
+    const cb = e.target.closest('[data-city]');
+    if (cb) { const c = CITIES.list[+cb.dataset.city]; closePanels(); setLayerMode('countries'); map.flyTo({ center: [c.lon, c.lat], zoom: 12, duration: 1200 }); return; }
+    const co = e.target.closest('[data-country]');
+    if (co) { const c = COUNTRIES.find(x => (x.c || x.n) === co.dataset.country); if (c) { closePanels(); setLayerMode('countries'); map.fitBounds([[c.b[0], c.b[1]], [c.b[2], c.b[3]]], { padding: 50, duration: 1200 }); } return; }
+    const ob = e.target.closest('[data-open]'); if (ob) return openTrip(ob.dataset.open);
     const b = e.target.closest('[data-trip]'); if (b) toggleVehicle(b.dataset.trip, b.dataset.end);
   });
+  // Karten-Ebenen
+  $('layerBtn').addEventListener('click', () => { const c = $('layerCard'); const show = c.classList.contains('hidden'); closePanels(); c.classList.toggle('hidden', !show); });
+  $('layerCard').addEventListener('click', e => {
+    const b = e.target.closest('[data-layer]'); if (b) { setLayerMode(b.dataset.layer); return; }
+    if (e.target.closest('#lyTT')) { $('layerCard').classList.add('hidden'); openTimeTravel(); }
+    if (e.target.closest('#lyClose')) $('layerCard').classList.add('hidden');
+  });
+  // Zeitreise
+  $('ttPlay').addEventListener('click', () => { if (tt.T >= tt.b) ttSet(tt.a); ttPlay(!tt.play); });
+  $('ttRange').addEventListener('input', e => { ttPlay(false); const head = ttSet(tt.a + (tt.b - tt.a) * e.target.value / 1000); map.easeTo({ center: head, duration: 200 }); });
+  $('ttSpeed').addEventListener('click', () => { tt.speed = tt.speed >= 16 ? 1 : tt.speed * 4; $('ttSpeed').textContent = `${tt.speed}×`; });
+  $('ttFollow').addEventListener('click', () => { tt.follow = !tt.follow; $('ttFollow').classList.toggle('on', tt.follow); });
+  $('ttClose').addEventListener('click', closeTimeTravel);
+  // Tour-Details
+  $('tpClose').addEventListener('click', closeTrip);
+  $('tpVeh').addEventListener('click', async () => { if (!selTrip) return; await toggleVehicle(selTrip.start, selTrip.end); openTrip(selTrip.start); });
+  $('tpPlay').addEventListener('click', () => { if (!selTrip) return; const tr = selTrip; closeTrip(); openTimeTravel(tr.start - 1000, tr.end + 1000); });
+  $('tpSynth').addEventListener('click', () => { if (selTrip && confirm('Rekonstruierte (ergänzte) Teile dieser Tour entfernen? Echte GPS-Punkte bleiben.')) removeSynth(selTrip); });
+  $('tpHide').addEventListener('click', async () => {
+    if (!selTrip || !confirm('Diese Tour ausblenden? Sie zählt dann nirgends mehr. (Rückgängig unter ⚙ Optionen → Ausgeblendet)')) return;
+    const tr = selTrip; closeTrip(); await hideRange(tr.start, tr.end); toast('Tour ausgeblendet', 3000);
+  });
+  $('hiddenList').addEventListener('click', e => { const b = e.target.closest('[data-unhide]'); if (b) unhideRange(+b.dataset.unhide).then(renderHidden); });
 
   $('genToken').addEventListener('click', () => { $('cfgToken').value = randomToken(); });
+  $('genIngest').addEventListener('click', () => { $('cfgIngest').value = randomToken(); });
   $('saveCfg').addEventListener('click', async () => {
-    cfg.url = $('cfgUrl').value.trim(); cfg.token = $('cfgToken').value.trim(); saveCfg();
+    cfg.url = $('cfgUrl').value.trim(); cfg.token = $('cfgToken').value.trim(); cfg.ingest = $('cfgIngest').value.trim(); saveCfg();
     $('overlandUrl').value = overlandUrl();
     $('cfgStatus').textContent = 'Teste Verbindung …';
     try {
       const r = await api('/api/ping');
-      $('cfgStatus').innerHTML = `<span class="ok">✓ Verbunden – ${nf0.format(r.count)} Punkte auf dem Server.</span>`;
+      const ing = cfg.ingest && !r.ingest ? ' <span class="err">Overland-Token ist im Worker noch nicht als INGEST_TOKEN hinterlegt.</span>' : '';
+      $('cfgStatus').innerHTML = `<span class="ok">✓ Verbunden – ${nf0.format(r.count)} Punkte auf dem Server.</span>${ing}`;
       sync(true);
     } catch (e) { $('cfgStatus').innerHTML = `<span class="err">✗ ${esc(e.message)}</span>`; }
   });
@@ -1820,7 +2805,7 @@ function bindUi() {
   $('gpxInput').addEventListener('change', async e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) await importGpx(f); });
   $('recompute').addEventListener('click', async () => {
     setLoading('Berechne neu …'); await tick();
-    MODE = classifyModes(); CF = new Float64Array(R.C); CM = new Uint8Array(R.C); processFrom(-Infinity); await saveCoverage();
+    P = buildPoints(batches); MODE = classifyModes(); CF = ZHC.CF = new Float64Array(R.C); CM = ZHC.CM = new Uint8Array(R.C); processFrom(-Infinity); await saveCoverage(); REGION = null;
     renderDriven(); renderTracks(); renderHud(); setLoading(null); toast('Neu berechnet');
   });
   $('wipe').addEventListener('click', async () => {
@@ -1852,36 +2837,40 @@ async function main() {
   setLoading('Strassennetz wird aufbereitet …'); await tick();
   R = buildRoads(ROADS);
   ROADS = null;
+  ZHC = makeCtx(R, LON0, LAT0, KX, 'zh');
+  CUR = ZHC;
 
   setLoading('Fahrten werden geladen …'); await tick();
+  tags = (await idb.get('tags')) || {};
+  buildHide();
   batches = await idb.allBatches();
   P = buildPoints(batches);
   MODE = classifyModes();
-  tags = (await idb.get('tags')) || {};
 
   const cov = await idb.get('coverage');
   if (cov && cov.version === R.version && cov.alg === ALG && cov.n === P.n && cov.cf && cov.cf.byteLength === R.C * 8 && cov.cm?.byteLength === R.C) {
-    CF = new Float64Array(cov.cf);
-    CM = new Uint8Array(cov.cm);
+    CF = ZHC.CF = new Float64Array(cov.cf);
+    CM = ZHC.CM = new Uint8Array(cov.cm);
   } else {
     setLoading('Erkundete Strassen werden berechnet …'); await tick();
-    CF = new Float64Array(R.C);
-    CM = new Uint8Array(R.C);
+    CF = ZHC.CF = new Float64Array(R.C);
+    CM = ZHC.CM = new Uint8Array(R.C);
     processFrom(-Infinity);
     await saveCoverage();
   }
 
   await mapP;
   renderNetwork(); renderDriven(); renderTracks(); renderHud();
-  loadCountries().then(() => { renderTracks(); renderHud(); if (!$('panel-stats').classList.contains('hidden')) renderStats(); });
+  loadCountries().then(() => { WB = null; renderTracks(); renderHud(); if (!$('panel-stats').classList.contains('hidden')) renderStats(); });
   setLoading(null);
+  if (cfg.layer && cfg.layer !== 'normal') setLayerMode(cfg.layer);
   if (!cfg.url) toast('Tipp: Empfänger unter ⚙ Optionen einrichten', 5000);
   const lost = await idb.get('liveBuf');
   if (lost?.t?.length) {
     await idb.set('liveBuf', null);
-    await idb.addBatch(lost);
+    const key = await idb.addBatch(lost);
     await ingest(lost);
-    if (cfg.url && cfg.token) uploadBatch(lost).catch(() => {});
+    queueUpload(key, lost);
     toast(`Abgebrochene Live-Tour wiederhergestellt (${nf0.format(lost.t.length)} Punkte)`, 5000);
   }
   sync(false);
@@ -1894,7 +2883,10 @@ async function main() {
 }
 
 // Für Tests
-window.__erkunder = { get R() { return R; }, get CF() { return CF; }, get P() { return P; }, computeTrips, coverageStats, findTarget, importGpx, drive, onDrivePos, planRoute, computeWorld, worldStats, classifyModes, get MODE() { return MODE; }, get CM() { return CM; }, parsePhotos, photoLegs, routeToPoints, importPhotos, get WORLD() { return WORLD; }, findGaps, fillGaps, get route() { return route; }, get G() { return G; } };
+window.__erkunder = { get R() { return R; }, get CF() { return CF; }, get P() { return P; }, computeTrips, coverageStats, findTarget, importGpx, drive, onDrivePos, planRoute, computeWorld, worldStats, classifyModes, get MODE() { return MODE; }, get CM() { return CM; }, parsePhotos, photoLegs, routeToPoints, importPhotos, get WORLD() { return WORLD; }, findGaps, fillGaps, get route() { return route; }, get G() { return G; },
+  get ZHC() { return ZHC; }, get CUR() { return CUR; }, get REGION() { return REGION; }, getRegion, withArea, startExplore, badgeStats, badgeState, cityVisits, loadCities,
+  buildSegs, openTimeTravel, closeTimeTravel, openTrip, setLayerMode, yearStats, hideRange, unhideRange, get HIDE() { return HIDE; }, buildPoints, get tags() { return tags; },
+  migrateUploads, flushUploads, get statsTab() { return statsTab; }, set statsTab(v) { statsTab = v; }, renderStats, level, get WB() { return WB; }, idb, rebuildAll, get batches() { return batches; }, set batches(v) { batches = v; }, ingest, set P(v) { P = v; }, set MODE(v) { MODE = v; }, renderTracks, processRegion, get map() { return map; } };
 
 main();
 })();
