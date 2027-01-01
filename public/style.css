@@ -281,9 +281,10 @@ body.timetravel #ttBar { display: block; bottom: calc(var(--sab) + 12px); }
 .tp-limit:empty { display: none; }
 .tp-limit { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .lim-go { width: 100%; }
-.lim-head { font-weight: 800; font-size: 14px; }
+.lim-head { font-weight: 800; font-size: 14px; line-height: 1.35; }
 .lim-big { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 8px; }
-.lim-big b { font-size: 30px; font-weight: 900; background: linear-gradient(90deg, #3dffa8, #00e5ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lim-big { flex-wrap: wrap; line-height: 1.2; }
+.lim-big b { font-size: 30px; font-weight: 900; line-height: 1.2; padding-bottom: 2px; color: var(--lc, #3dffa8); text-shadow: 0 0 18px color-mix(in srgb, var(--lc, #3dffa8) 45%, transparent); }
 .lim-big span { color: var(--muted); font-size: 13px; }
 .lbar { display: flex; height: 10px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,.06); }
 .lbar i { display: block; height: 100%; }

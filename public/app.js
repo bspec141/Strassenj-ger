@@ -2908,7 +2908,7 @@ function renderLimits(tr, idx, L) {
   else fineLine = `<div class="fine-sum">😇 Keine Busse – der Staat verdient heute nichts an dir.</div>`;
   if (A.noTab.size && (groups.length || extras.length)) fineLine += `<p class="hint">Ohne Tarif: ${[...A.noTab].map(flag).join(' ')}</p>`;
   box.innerHTML = `<div class="lim-head">🚦 Tempo vs. Limit <span class="muted">· ${mood}</span></div>
-    <div class="lim-big"><b>${nf0.format(obey)} %</b><span>der Zeit im Limit</span></div>
+    <div class="lim-big" style="--lc:${LIM_COL[obey >= 80 ? 0 : obey >= 60 ? 1 : obey >= 40 ? 2 : 3]}"><b>${nf0.format(obey)} %</b><span>der Zeit im Limit</span></div>
     <div class="lbar">${A.buckets.map((b, j) => `<i style="width:${pct(j)}%;background:${LIM_COL[j]}"></i>`).join('')}</div>
     <div class="lleg">${lbl.map((l, j) => `<span><i style="background:${LIM_COL[j]}"></i>${l} ${nf0.format(pct(j))} %</span>`).join('')}</div>
     ${limitChart(tr, idx, L)}
