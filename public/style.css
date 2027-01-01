@@ -276,3 +276,30 @@ body.timetravel #ttBar { display: block; bottom: calc(var(--sab) + 12px); }
 .hid .btn { padding: 6px 10px; font-size: 12.5px; }
 .muted { color: var(--muted); font-weight: 400; }
 .trip-main, .trip-new { cursor: pointer; }
+
+/* ── Tempo vs. Limit ── */
+.tp-limit:empty { display: none; }
+.tp-limit { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.lim-go { width: 100%; }
+.lim-head { font-weight: 800; font-size: 14px; }
+.lim-big { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 8px; }
+.lim-big b { font-size: 30px; font-weight: 900; background: linear-gradient(90deg, #3dffa8, #00e5ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lim-big span { color: var(--muted); font-size: 13px; }
+.lbar { display: flex; height: 10px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,.06); }
+.lbar i { display: block; height: 100%; }
+.lleg { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 6px 0 4px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lleg i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+.limchart { width: 100%; height: 74px; display: block; margin-top: 8px; }
+.lim-sub { margin: 10px 0 4px; font-size: 11px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase; color: var(--accent); }
+.sin { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: rgba(255,61,90,.06); border: 1px solid rgba(255,61,90,.22);
+  border-radius: 14px; padding: 7px 10px; margin-bottom: 6px; color: var(--text); font: inherit; }
+.sign { flex: none; width: 34px; height: 34px; border-radius: 50%; background: #fff; border: 4px solid #e3242b; color: #111;
+  font-weight: 900; font-size: 13px; display: grid; place-items: center; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.sin-m { flex: 1; min-width: 0; }
+.sin-m em { font-style: normal; color: #ff3d5a; font-weight: 800; }
+.sin-m small { display: block; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fine { font-size: 12px; font-weight: 800; color: var(--gold); white-space: nowrap; }
+.fine-sum { margin-top: 6px; font-size: 13px; }
+.sinmk { display: flex; align-items: center; cursor: pointer; filter: drop-shadow(0 2px 6px rgba(0,0,0,.6)); }
+.sinmk .sign { width: 30px; height: 30px; font-size: 12px; border-width: 3.5px; }
+.sinmk .sinv { margin-left: -6px; padding: 3px 7px 3px 10px; background: #ff3d5a; color: #fff; font-weight: 900; font-size: 12px; border-radius: 0 99px 99px 0; }

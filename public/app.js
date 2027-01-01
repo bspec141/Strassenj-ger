@@ -786,7 +786,7 @@ async function initMap() {
   map.addLayer({ id: 'tt-head', type: 'circle', source: 'tthead', layout: { visibility: 'none' },
     paint: { 'circle-radius': 8, 'circle-color': '#ff3df2', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
   map.addLayer({ id: 'sel-casing', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': w(4, 6, 9, 16), 'line-opacity': 0.9 } });
-  map.addLayer({ id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['match', ['get', 'm'], 2, COL_WALK, '#ff3df2'], 'line-width': w(2, 3.5, 6, 11) } });
+  map.addLayer({ id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'c'], ['match', ['get', 'm'], 2, COL_WALK, '#ff3df2']], 'line-width': w(2, 3.5, 6, 11) } });
   map.on('click', 'cities-pt', e => {
     const f = e.features[0]; if (!f) return;
     new maplibregl.Popup({ closeButton: false }).setLngLat(f.geometry.coordinates).setHTML(`<b>${esc(f.properties.n)}</b><br>${km(f.properties.e * 1000)} km erkundet`).addTo(map);
@@ -2499,6 +2499,9 @@ function openTrip(start) {
   $('tpVeh').classList.toggle('hidden', walk);
   $('tpVeh').textContent = tagFor(tr) === 'moto' ? '🏍️ → 🚗' : '🚗 → 🏍️';
   $('tpSynth').classList.toggle('hidden', !synth);
+  clearLimMarkers();
+  $('tpLimit').innerHTML = '';
+  showLimits(tr, idx, false);
   $('tripCard').classList.remove('hidden');
 }
 function speedChart(sp, tr) {
@@ -2514,6 +2517,7 @@ function speedChart(sp, tr) {
 }
 function closeTrip() {
   selTrip = null;
+  clearLimMarkers();
   $('tripCard').classList.add('hidden');
   if (mapReady) map.getSource('sel').setData(empty());
 }
@@ -2533,6 +2537,330 @@ async function removeSynth(tr) {
   closeTrip();
   await rebuildAll();
   toast(`🧩 ${ranges.length} rekonstruierte ${ranges.length === 1 ? 'Teilstrecke' : 'Teilstrecken'} entfernt`, 4000);
+}
+
+// ───────────────────────── Tempo vs. Limit ─────────────────────────
+// Allgemeine Limits je Land: [innerorts, ausserorts, Autobahn (null = unbegrenzt), Autostrasse]
+const LIM_ZONE = {
+  CH: [50, 80, 120, 100], LI: [50, 80, 120, 80], DE: [50, 100, null, 100], AT: [50, 100, 130, 100], FR: [50, 80, 130, 110],
+  IT: [50, 90, 130, 110], ES: [50, 90, 120, 100], PT: [50, 90, 120, 100], MA: [60, 100, 120, 100], PL: [50, 90, 140, 120],
+  CZ: [50, 90, 130, 110], SK: [50, 90, 130, 90], HU: [50, 90, 130, 110], SI: [50, 90, 130, 110], HR: [50, 90, 130, 110],
+  RS: [50, 80, 130, 100], BA: [50, 80, 130, 100], ME: [50, 80, 130, 100], AL: [40, 80, 110, 90], MK: [50, 80, 130, 100],
+  GR: [50, 90, 130, 110], NL: [50, 80, 100, 100], BE: [50, 90, 120, 120], LU: [50, 90, 130, 90], DK: [50, 80, 130, 80],
+  XK: [50, 80, 130, 100], BG: [50, 90, 140, 120], RO: [50, 90, 130, 100], TR: [50, 90, 120, 110], SE: [50, 70, 110, 90], NO: [50, 80, 110, 90],
+};
+const LIM_COL = ['#3dffa8', '#ffd23d', '#ff8a3d', '#ff3d5a'], LIM_UNK = '#7d8799';
+let limMarkers = [];
+
+// OSM-maxspeed lesen → km/h, 0 = unbegrenzt, undefined = nichts Brauchbares
+function parseLim(v, cc) {
+  if (v == null || v === '') return undefined;
+  v = String(v).trim().toLowerCase().split(';')[0];
+  if (v === 'none') return 0;
+  if (v === 'walk') return 7;
+  let m = v.match(/^(\d+(?:\.\d+)?)\s*(mph|knots)?$/);
+  if (m) return Math.round(+m[1] * (m[2] === 'mph' ? 1.609 : m[2] === 'knots' ? 1.852 : 1));
+  m = v.match(/^([a-z]{2}):(.+)$/);
+  if (!m) return undefined;
+  const z = LIM_ZONE[m[1].toUpperCase()] || LIM_ZONE[cc], k = m[2].replace(/\s/g, '');
+  const zn = k.match(/^zone:?(\d+)$/) || k.match(/^(\d+)$/);
+  if (zn) return +zn[1];
+  if (k === 'living_street' || k === 'bicycle_road') return k === 'living_street' ? 20 : 30;
+  if (!z) return undefined;
+  if (k === 'urban') return z[0];
+  if (k === 'rural') return z[1];
+  if (k === 'motorway') return z[2] ?? 0;
+  if (k === 'trunk' || k === 'expressway' || k === 'motorroad') return z[3];
+  return undefined;
+}
+// Limit einer Strasse in Fahrtrichtung → [km/h (0 = unbegrenzt, -1 = unbekannt), geschätzt?]
+function wayLimit(tags, fwd, cc) {
+  let lim = parseLim(tags[fwd ? 'maxspeed:forward' : 'maxspeed:backward'], cc);
+  if (lim === undefined) lim = parseLim(tags.maxspeed, cc);
+  if (lim !== undefined) return [lim, 0];
+  for (const k of ['maxspeed:type', 'source:maxspeed', 'zone:maxspeed', 'zone:traffic']) {
+    lim = parseLim(tags[k], cc);
+    if (lim !== undefined) return [lim, 0];
+  }
+  const hw = (tags.highway || '').replace(/_link$/, ''), z = LIM_ZONE[cc];
+  if (hw === 'living_street') return [20, 1];
+  if (!z) return [-1, 1];
+  if (hw === 'motorway') return [z[2] ?? 0, 1];
+  if (tags.motorroad === 'yes') return [z[3], 1];
+  if (hw === 'residential') return [z[0], 1];
+  return [-1, 1];
+}
+async function ovpJson(q) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (const url of OVP) {
+      try {
+        const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 90000);
+        const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
+        clearTimeout(to);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const j = await r.json();
+        if (!Array.isArray(j.elements) || (j.remark && /error|timeout|runtime/i.test(j.remark))) throw new Error(j.remark || 'ungültig');
+        return j;
+      } catch (e) { lastErr = e; }
+    }
+  }
+  throw lastErr || new Error('OpenStreetMap nicht erreichbar');
+}
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+  let u = L2 ? ((px - ax) * dx + (py - ay) * dy) / L2 : 0;
+  u = u < 0 ? 0 : u > 1 ? 1 : u;
+  return Math.hypot(px - ax - u * dx, py - ay - u * dy);
+}
+// Linie vereinfachen (Douglas-Peucker) → behaltene Indizes
+function rdp(X, Y, eps) {
+  const n = X.length, keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const st = [[0, n - 1]];
+  while (st.length) {
+    const [a, b] = st.pop();
+    let md = 0, mi = -1;
+    for (let i = a + 1; i < b; i++) { const d = segDist(X[i], Y[i], X[a], Y[a], X[b], Y[b]); if (d > md) { md = d; mi = i; } }
+    if (md > eps) { keep[mi] = 1; st.push([a, mi], [mi, b]); }
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) if (keep[i]) out.push(i);
+  return out;
+}
+const LIM_V = 2;
+function limKey(tr, idx) { return `lim:${tr.start}:${idx.length}:${P.t[idx[idx.length - 1]]}`; }
+
+// Tempolimits entlang einer Tour holen und jedem GPS-Punkt zuordnen
+async function tripLimits(tr, idx, onProgress) {
+  const { lat, lon, spd, acc } = P;
+  const key = limKey(tr, idx);
+  const hit = await idb.get(key);
+  if (hit && hit.v === LIM_V) return hit;
+  const V = [];
+  for (let k = 0; k < idx.length; k++) { const i = idx[k]; if (spd[i] >= 0 && !isSynth(acc[i], spd[i]) && !(acc[i] > 50)) V.push(k); }
+  if (V.length < 10) throw new Error('Diese Tour hat kein GPS-Tempo (Import oder rekonstruiert).');
+  const i0 = idx[V[0]], lat0 = lat[i0], lon0 = lon[i0], kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 111320;
+  const X = V.map(k => (lon[idx[k]] - lon0) * kx), Y = V.map(k => (lat[idx[k]] - lat0) * ky);
+  const keep = rdp(X, Y, 12);
+  const chunks = [];
+  for (let s = 0; s < keep.length - 1; s += 180) chunks.push(keep.slice(s, s + 181));
+  if (chunks.length > 60) throw new Error('Tour zu lang für die Prüfung.');
+  const ways = new Map();
+  for (let c = 0; c < chunks.length; c++) {
+    if (onProgress) onProgress(c, chunks.length);
+    const pts = chunks[c].map(j => { const i = idx[V[j]]; return `${lat[i].toFixed(5)},${lon[i].toFixed(5)}`; }).join(',');
+    const q = `[out:json][timeout:90];way(around:30,${pts})["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|road)(_link)?$"];out tags geom;`;
+    const j = await ovpJson(q);
+    for (const el of j.elements) if (el.type === 'way' && el.geometry && el.geometry.length >= 2) ways.set(el.id, el);
+  }
+  // Strassen-Segmente in ein Raster (40 m) legen
+  const W = [...ways.values()], segs = [], grid = new Map(), G = 40;
+  W.forEach((w, wi) => {
+    const g = w.geometry;
+    for (let k = 1; k < g.length; k++) {
+      if (!g[k] || !g[k - 1]) continue;
+      const ax = (g[k - 1].lon - lon0) * kx, ay = (g[k - 1].lat - lat0) * ky, bx = (g[k].lon - lon0) * kx, by = (g[k].lat - lat0) * ky;
+      const si = segs.length;
+      segs.push([ax, ay, bx, by, wi]);
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / (G / 2))), seen = new Set();
+      for (let s = 0; s <= n; s++) {
+        const ck = Math.floor((ax + (bx - ax) * s / n) / G) * 1e6 + Math.floor((ay + (by - ay) * s / n) / G);
+        if (seen.has(ck)) continue;
+        seen.add(ck);
+        let arr = grid.get(ck);
+        if (!arr) grid.set(ck, arr = []);
+        arr.push(si);
+      }
+    }
+  });
+  const n = idx.length, lim = new Array(n).fill(-1), est = new Array(n).fill(0), way = new Array(n).fill(-1);
+  const lcache = new Map(), used = new Map();
+  let prevW = -1, hint = null, cc = null;
+  for (let v = 0; v < V.length; v++) {
+    const k = V[v], i = idx[k];
+    if (v % 60 === 0) { const c = countryAt(lon[i], lat[i], hint); if (c) { hint = c; cc = c.c; } }
+    const px = X[v], py = Y[v], a = Math.max(0, v - 2), b = Math.min(V.length - 1, v + 2);
+    const hx = X[b] - X[a], hy = Y[b] - Y[a], hl = Math.hypot(hx, hy), hasH = hl > 8;
+    const cx = Math.floor(px / G), cy = Math.floor(py / G);
+    let best = -1, bs = 1e9, bf = true;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const arr = grid.get((cx + dx) * 1e6 + cy + dy);
+      if (!arr) continue;
+      for (const si of arr) {
+        const s = segs[si], d = segDist(px, py, s[0], s[1], s[2], s[3]);
+        if (d > 30) continue;
+        let score = d, fwd = true;
+        if (hasH) {
+          const sx = s[2] - s[0], sy = s[3] - s[1], cos = (sx * hx + sy * hy) / ((Math.hypot(sx, sy) || 1) * hl);
+          fwd = cos >= 0;
+          if (Math.abs(cos) < 0.7) score += 25;
+          const ow = W[s[4]].tags.oneway;
+          if ((ow === 'yes' && !fwd) || (ow === '-1' && fwd)) score += 20;
+        }
+        if (s[4] === prevW) score -= 6;
+        if (score < bs) { bs = score; best = si; bf = fwd; }
+      }
+    }
+    if (best < 0) { prevW = -1; continue; }
+    const wi = segs[best][4];
+    prevW = wi;
+    const lk = wi * 2 + (bf ? 1 : 0);
+    let L = lcache.get(lk);
+    if (!L) { L = wayLimit(W[wi].tags, bf, cc); lcache.set(lk, L); }
+    if (!used.has(wi)) used.set(wi, used.size);
+    lim[k] = L[0]; est[k] = L[1]; way[k] = used.get(wi);
+  }
+  const names = [], hw = [];
+  for (const [wi] of used) { const tg = W[wi].tags; names.push(tg.name || tg.ref || ''); hw.push(tg.highway || ''); }
+  const res = { v: LIM_V, lim, est, way, names, hw, cc: hint && hint.c };
+  await idb.set(key, res);
+  return res;
+}
+
+// Spass-Rechnung nach Schweizer Ordnungsbussen (Radar-Toleranz abgezogen)
+function chFine(v, lim, hw) {
+  const tol = v <= 100 ? 5 : v <= 150 ? 6 : 7, e = Math.floor(v - tol - lim);
+  if (e < 1) return null;
+  const mw = /^motorway/.test(hw), urban = !mw && lim <= 50;
+  const tab = mw ? [[5, 20], [10, 60], [15, 120], [20, 180], [25, 260]] : urban ? [[5, 40], [10, 120], [15, 250]] : [[5, 40], [10, 100], [15, 160], [20, 240]];
+  for (const [m, chf] of tab) if (e <= m) return { e, chf };
+  const raser = (lim <= 30 && e >= 40) || (lim > 30 && lim <= 50 && e >= 50) || (lim > 50 && lim <= 80 && e >= 60) || (lim > 80 && e >= 80);
+  return { e, chf: 0, anzeige: true, raser };
+}
+function limBucket(v, l) {
+  if (l < 0) return -1;
+  if (l === 0) return 0;
+  const d = v - l;
+  return d <= 3 ? 0 : d <= 10 ? 1 : d <= 20 ? 2 : 3;
+}
+function limitAnalysis(idx, L) {
+  const { t, spd } = P;
+  const buckets = [0, 0, 0, 0], events = [];
+  let unk = 0, tot = 0, ev = null;
+  const closeEv = () => { if (ev && ev.t1 - ev.t0 >= 3000) events.push(ev); ev = null; };
+  for (let k = 1; k < idx.length; k++) {
+    const i = idx[k], dt = Math.min(10, (t[i] - t[idx[k - 1]]) / 1000), v = spd[i] >= 0 ? spd[i] * 3.6 : NaN;
+    if (!(v >= 5)) { closeEv(); continue; }
+    tot += dt;
+    const l = L.lim[k], bk = limBucket(v, l);
+    if (bk < 0) { unk += dt; closeEv(); continue; }
+    buckets[bk] += dt;
+    if (l > 0 && v - l > 5) {
+      if (!ev || ev.lim !== l) { closeEv(); ev = { k, lim: l, max: v - l, v, t0: t[i], t1: t[i], way: L.way[k], est: L.est[k] }; }
+      else { ev.t1 = t[i]; if (v - l > ev.max) { ev.max = v - l; ev.k = k; ev.v = v; } }
+    } else closeEv();
+  }
+  closeEv();
+  let chf = 0, anz = 0, raser = 0;
+  for (const e of events) {
+    e.fine = chFine(e.v, e.lim, L.hw[e.way] || '');
+    if (!e.fine) continue;
+    if (e.fine.anzeige) { anz++; if (e.fine.raser) raser++; } else chf += e.fine.chf;
+  }
+  events.sort((a, b) => b.max - a.max);
+  const known = buckets.reduce((s, x) => s + x, 0);
+  return { buckets, known, unk, tot, events, chf, anz, raser };
+}
+function limitChart(tr, idx, L) {
+  const { t, spd } = P, N = 120, span = Math.max(1, tr.end - tr.start);
+  const vmax = new Float64Array(N).fill(-1), lb = new Int16Array(N).fill(-1);
+  for (let k = 0; k < idx.length; k++) {
+    const i = idx[k];
+    if (!(spd[i] >= 0)) continue;
+    const b = Math.min(N - 1, Math.floor(N * (t[i] - tr.start) / span)), v = spd[i] * 3.6;
+    if (v > vmax[b]) { vmax[b] = v; lb[b] = L.lim[k]; }
+  }
+  let top = 30;
+  for (let b = 0; b < N; b++) top = Math.max(top, vmax[b], lb[b]);
+  top *= 1.08;
+  const H = 74, xs = b => (b / (N - 1) * 300).toFixed(1), ys = v => (H - 3 - v / top * (H - 8)).toFixed(1);
+  let sp = '', lp = '', prev = -1;
+  for (let b = 0; b < N; b++) {
+    if (vmax[b] < 0) { prev = -1; continue; }
+    if (prev >= 0) {
+      const bk = limBucket(vmax[b], lb[b]);
+      sp += `<line x1="${xs(prev)}" y1="${ys(vmax[prev])}" x2="${xs(b)}" y2="${ys(vmax[b])}" stroke="${bk < 0 ? LIM_UNK : LIM_COL[bk]}"/>`;
+    }
+    prev = b;
+  }
+  let open = false;
+  for (let b = 0; b < N; b++) {
+    const l = lb[b];
+    if (l > 0) { lp += `${open ? 'L' : 'M'}${xs(Math.max(0, b - 0.5))},${ys(l)}L${xs(Math.min(N - 1, b + 0.5))},${ys(l)}`; open = true; }
+    else open = false;
+  }
+  return `<svg viewBox="0 0 300 ${H}" preserveAspectRatio="none" class="limchart">
+    <path d="${lp}" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="1.4" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>
+    <g stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke">${sp}</g></svg>
+    <div class="chart-l"><span><b style="color:${LIM_COL[0]}">━</b> dein Tempo &nbsp;<b>┅</b> Limit</span><span>max ${nf0.format(Math.max(...vmax))} km/h</span></div>`;
+}
+function clearLimMarkers() { for (const m of limMarkers) m.remove(); limMarkers = []; }
+function limitMapData(tr, idx, L) {
+  const { lat, lon, spd } = P, feats = [];
+  let cur = null, col = null;
+  for (let k = 0; k < idx.length; k++) {
+    const i = idx[k], v = spd[i] >= 0 ? spd[i] * 3.6 : NaN;
+    const bk = v >= 0 ? limBucket(v, L.lim[k]) : -1, c = bk < 0 ? LIM_UNK : LIM_COL[bk], p = [lon[i], lat[i]];
+    if (c !== col) {
+      if (cur) cur.geometry.coordinates.push(p);
+      cur = { type: 'Feature', properties: { m: tr.mode, c }, geometry: { type: 'LineString', coordinates: [p] } };
+      feats.push(cur); col = c;
+    } else cur.geometry.coordinates.push(p);
+  }
+  return { type: 'FeatureCollection', features: feats.filter(f => f.geometry.coordinates.length > 1) };
+}
+function renderLimits(tr, idx, L) {
+  const A = limitAnalysis(idx, L), box = $('tpLimit');
+  if (!A.known) { box.innerHTML = `<div class="lim-head">🚦 Tempo vs. Limit</div><p class="hint">Für diese Strecke kennt OpenStreetMap keine Tempolimits.</p>`; return; }
+  const pct = j => 100 * A.buckets[j] / A.known, lbl = ['im Limit', 'bis +10', '+10 bis +20', 'über +20'];
+  const obey = pct(0), mood = obey >= 95 ? 'Heiligenschein 😇' : obey >= 80 ? 'Meistens brav' : obey >= 60 ? 'Bleifuss light' : obey >= 40 ? 'Der Radar kennt dich' : 'Organspender in spe ☠️';
+  const top = [];
+  for (const e of A.events) {
+    if (top.length >= 3) break;
+    const nm = L.names[e.way] || '';
+    if (top.some(o => o.lim === e.lim && (L.names[o.way] || '') === nm && Math.abs(o.t0 - e.t0) < 20 * 60000)) continue;
+    top.push(e);
+  }
+  const sins = top.map(e => {
+    const i = idx[e.k], nm = L.names[e.way] || 'Strasse ohne Namen', f = e.fine;
+    const fine = !f ? '' : f.anzeige ? (f.raser ? '☠️ Raser' : '⚖️ Anzeige') : `CHF ${f.chf}`;
+    return `<button class="sin" data-lk="${e.k}"><span class="sign">${e.lim}</span><span class="sin-m"><b>${nf0.format(e.v)} km/h</b> <em>+${nf0.format(e.max)}</em><small>${esc(nm)} · ${timeFmt.format(P.t[i])}${e.est ? ' · Limit geschätzt' : ''}</small></span><span class="fine">${fine}</span></button>`;
+  }).join('');
+  const fineLine = A.chf || A.anz ? `<div class="fine-sum">💸 In der Schweiz wären das ca. <b>CHF ${nf0.format(A.chf)}</b>${A.anz ? ` + <b>${A.anz} Anzeige${A.anz > 1 ? 'n' : ''}</b>${A.raser ? ` (davon ${A.raser}× Rasertatbestand ☠️)` : ''}` : ''}.</div>` : `<div class="fine-sum">😇 Keine Busse – der Staat verdient heute nichts an dir.</div>`;
+  box.innerHTML = `<div class="lim-head">🚦 Tempo vs. Limit <span class="muted">· ${mood}</span></div>
+    <div class="lim-big"><b>${nf0.format(obey)} %</b><span>der Zeit im Limit</span></div>
+    <div class="lbar">${A.buckets.map((b, j) => `<i style="width:${pct(j)}%;background:${LIM_COL[j]}"></i>`).join('')}</div>
+    <div class="lleg">${lbl.map((l, j) => `<span><i style="background:${LIM_COL[j]}"></i>${l} ${nf0.format(pct(j))} %</span>`).join('')}</div>
+    ${limitChart(tr, idx, L)}
+    ${sins ? `<div class="lim-sub">Schlimmste Stellen</div>${sins}` : ''}
+    ${fineLine}
+    <p class="hint">Limit bekannt für ${nf0.format(100 * A.known / Math.max(1, A.tot))} % der Fahrzeit (OpenStreetMap, teils aus Strassentyp geschätzt). Bussen: Spass-Rechnung nach Schweizer Ordnungsbussen, GPS-Tempo, Radar-Toleranz abgezogen – keine Rechtsberatung.</p>`;
+  if (!mapReady || selTrip !== tr) return;
+  map.getSource('sel').setData(limitMapData(tr, idx, L));
+  clearLimMarkers();
+  for (const e of top) {
+    const i = idx[e.k], el = document.createElement('div');
+    el.className = 'sinmk';
+    el.innerHTML = `<span class="sign">${e.lim}</span><span class="sinv">${nf0.format(e.v)}</span>`;
+    el.addEventListener('click', ev => { ev.stopPropagation(); map.flyTo({ center: [P.lon[i], P.lat[i]], zoom: 16 }); });
+    limMarkers.push(new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([P.lon[i], P.lat[i]]).addTo(map));
+  }
+}
+async function showLimits(tr, idx, fetchIt) {
+  const box = $('tpLimit');
+  if (tr.mode === 2 || !tr.gps) { box.innerHTML = ''; return; }
+  const hit = await idb.get(limKey(tr, idx));
+  if (selTrip !== tr) return;
+  if (hit && hit.v === LIM_V) return renderLimits(tr, idx, hit);
+  if (!fetchIt) { box.innerHTML = `<button class="btn lim-go" id="limGo">🚦 Tempo vs. Limit prüfen</button>`; return; }
+  box.innerHTML = `<div class="lim-head">🚦 Tempolimits laden …</div>`;
+  try {
+    const L = await tripLimits(tr, idx, (c, n) => { if (selTrip === tr) box.innerHTML = `<div class="lim-head">🚦 Tempolimits laden … ${c + 1}/${n}</div>`; });
+    if (selTrip === tr) renderLimits(tr, idx, L);
+  } catch (e) {
+    if (selTrip === tr) box.innerHTML = `<p class="hint">⚠️ ${esc(e.message)}</p><button class="btn lim-go" id="limGo">Nochmal versuchen</button>`;
+  }
 }
 
 // ───────────────────────── Jahresrückblick ─────────────────────────
@@ -2769,6 +3097,12 @@ function bindUi() {
   $('ttClose').addEventListener('click', closeTimeTravel);
   // Tour-Details
   $('tpClose').addEventListener('click', closeTrip);
+  $('tpLimit').addEventListener('click', e => {
+    if (!selTrip) return;
+    if (e.target.closest('#limGo')) return showLimits(selTrip, tripPoints(selTrip), true);
+    const s = e.target.closest('[data-lk]');
+    if (s) { const i = tripPoints(selTrip)[+s.dataset.lk]; if (i != null) map.flyTo({ center: [P.lon[i], P.lat[i]], zoom: 16 }); }
+  });
   $('tpVeh').addEventListener('click', async () => { if (!selTrip) return; await toggleVehicle(selTrip.start, selTrip.end); openTrip(selTrip.start); });
   $('tpPlay').addEventListener('click', () => { if (!selTrip) return; const tr = selTrip; closeTrip(); openTimeTravel(tr.start - 1000, tr.end + 1000); });
   $('tpSynth').addEventListener('click', () => { if (selTrip && confirm('Rekonstruierte (ergänzte) Teile dieser Tour entfernen? Echte GPS-Punkte bleiben.')) removeSynth(selTrip); });
@@ -2886,7 +3220,7 @@ async function main() {
 window.__erkunder = { get R() { return R; }, get CF() { return CF; }, get P() { return P; }, computeTrips, coverageStats, findTarget, importGpx, drive, onDrivePos, planRoute, computeWorld, worldStats, classifyModes, get MODE() { return MODE; }, get CM() { return CM; }, parsePhotos, photoLegs, routeToPoints, importPhotos, get WORLD() { return WORLD; }, findGaps, fillGaps, get route() { return route; }, get G() { return G; },
   get ZHC() { return ZHC; }, get CUR() { return CUR; }, get REGION() { return REGION; }, getRegion, withArea, startExplore, badgeStats, badgeState, cityVisits, loadCities,
   buildSegs, openTimeTravel, closeTimeTravel, openTrip, setLayerMode, yearStats, hideRange, unhideRange, get HIDE() { return HIDE; }, buildPoints, get tags() { return tags; },
-  migrateUploads, flushUploads, get statsTab() { return statsTab; }, set statsTab(v) { statsTab = v; }, renderStats, level, get WB() { return WB; }, idb, rebuildAll, get batches() { return batches; }, set batches(v) { batches = v; }, ingest, set P(v) { P = v; }, set MODE(v) { MODE = v; }, renderTracks, processRegion, get map() { return map; } };
+  migrateUploads, flushUploads, get statsTab() { return statsTab; }, set statsTab(v) { statsTab = v; }, renderStats, level, get WB() { return WB; }, idb, rebuildAll, get batches() { return batches; }, set batches(v) { batches = v; }, ingest, set P(v) { P = v; }, set MODE(v) { MODE = v; }, renderTracks, processRegion, get map() { return map; }, parseLim, wayLimit, chFine, tripLimits, limitAnalysis, tripPoints, get selTrip() { return selTrip; } };
 
 main();
 })();
