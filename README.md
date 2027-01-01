@@ -63,8 +63,8 @@ Fertig: Overland schickt die Punkte automatisch, die Web-App holt sie beim Öffn
   ergänzte (rekonstruierte) Teile entfernen oder die Tour ganz ausblenden (rückgängig in ⚙ Optionen)
 - **Tempo vs. Limit** (in den Tour-Details): holt die Tempolimits entlang der Strecke aus OpenStreetMap (`maxspeed`,
   sonst Landes-Standard nach Strassentyp, als „geschätzt“ markiert), vergleicht mit dem GPS-Tempo, färbt die Spur
-  (grün im Limit → rot über +20), zeigt die schlimmsten Stellen mit Tempo-Schild und eine Spass-Rechnung nach
-  Schweizer Ordnungsbussen. Nur für Touren mit echtem GPS-Tempo; Ergebnis wird auf dem Handy gespeichert
+  (grün im Limit → rot über +20), zeigt die schlimmsten Stellen mit Tempo-Schild und eine Spass-Rechnung nach dem
+  Bussgeldkatalog des Landes, in dem du gefahren bist (CH, DE, AT, FR, IT, ES, PT, MA, PL, CZ, HU, SI, HR, RS, LI; ca.). Nur für Touren mit echtem GPS-Tempo; Ergebnis wird auf dem Handy gespeichert
 - **Jahresrückblick**: km, Länder, Entdeckertage, Monate, Rekorde – als Bild teilbar
 - **Orte**: Länder mit Fortschritt, Kontinente, besuchte Städte ab 15'000 Einw. (Natural Earth),
   pro Stadt „% der Strassen erkundet“

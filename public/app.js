@@ -2718,15 +2718,75 @@ async function tripLimits(tr, idx, onProgress) {
   return res;
 }
 
-// Spass-Rechnung nach Schweizer Ordnungsbussen (Radar-Toleranz abgezogen)
-function chFine(v, lim, hw) {
-  const tol = v <= 100 ? 5 : v <= 150 ? 6 : 7, e = Math.floor(v - tol - lim);
+// Spass-Rechnung nach dem Bussgeldkatalog des Landes (ca., Stand 2025; Pkw, Ersttäter)
+// Stufen: [Überschreitung bis km/h, Betrag, Folge] – Folge: fs = Führerschein weg/Fahrverbot, anz = Anzeige/Strafverfahren, pkt = Punkte
+const INF = 1e9;
+const FINES = {
+  CH: { cur: 'CHF', tol: 'ch',
+    urban: [[5, 40], [10, 120], [15, 250], [24, 0, 'anz'], [INF, 0, 'fs']],
+    rural: [[5, 40], [10, 100], [15, 160], [20, 240], [29, 0, 'anz'], [INF, 0, 'fs']],
+    mw: [[5, 20], [10, 60], [15, 120], [20, 180], [25, 260], [34, 0, 'anz'], [INF, 0, 'fs']] },
+  DE: { cur: '€', tol: [3, 0.03],
+    urban: [[10, 30], [15, 50], [20, 70], [25, 115, 'pkt'], [30, 180, 'pkt'], [40, 260, 'fs'], [50, 400, 'fs'], [60, 560, 'fs'], [70, 700, 'fs'], [INF, 800, 'fs']],
+    rural: [[10, 20], [15, 40], [20, 60], [25, 100, 'pkt'], [30, 150, 'pkt'], [40, 200, 'pkt'], [50, 320, 'fs'], [60, 480, 'fs'], [70, 600, 'fs'], [INF, 700, 'fs']] },
+  AT: { cur: '€', tol: [3, 0.03],
+    urban: [[10, 35], [20, 70], [30, 150, 'anz'], [40, 300, 'fs'], [INF, 500, 'fs']],
+    rural: [[10, 35], [20, 70], [30, 150, 'anz'], [40, 200, 'anz'], [50, 300, 'fs'], [INF, 500, 'fs']] },
+  FR: { cur: '€', tol: [5, 0.05],
+    urban: [[19, 135, 'pkt'], [39, 135, 'pkt'], [49, 135, 'fs'], [INF, 1500, 'fs']],
+    rural: [[19, 68, 'pkt'], [39, 135, 'pkt'], [49, 135, 'fs'], [INF, 1500, 'fs']] },
+  IT: { cur: '€', tol: [5, 0.05],
+    urban: [[10, 42], [40, 173, 'pkt'], [60, 543, 'fs'], [INF, 845, 'fs']] },
+  ES: { cur: '€', tol: [7, 0.07],
+    urban: [[20, 100], [30, 300, 'pkt'], [40, 400, 'pkt'], [50, 500, 'pkt'], [60, 600, 'pkt'], [INF, 600, 'anz']],
+    rural: [[30, 100], [50, 300, 'pkt'], [60, 400, 'pkt'], [70, 500, 'pkt'], [80, 600, 'pkt'], [INF, 600, 'anz']] },
+  PT: { cur: '€', tol: [5, 0.05],
+    urban: [[20, 60], [40, 120], [INF, 300, 'fs']],
+    rural: [[30, 60], [60, 120], [INF, 300, 'fs']] },
+  MA: { cur: 'MAD', tol: [3, 0.03],
+    urban: [[19, 300], [29, 500], [49, 700], [INF, 1500, 'anz']] },
+  PL: { cur: 'zł', tol: [3, 0.03],
+    urban: [[10, 50], [15, 100], [20, 200], [25, 300], [30, 400], [40, 800], [50, 1000], [60, 1500, 'fs'], [70, 2000, 'fs'], [INF, 2500, 'fs']],
+    rural: [[10, 50], [15, 100], [20, 200], [25, 300], [30, 400], [40, 800], [50, 1000], [60, 1500], [70, 2000], [INF, 2500]] },
+  CZ: { cur: 'Kč', tol: [3, 0.03],
+    urban: [[19, 1000], [39, 2500, 'pkt'], [INF, 5000, 'fs']],
+    rural: [[29, 1000], [49, 2500, 'pkt'], [INF, 5000, 'fs']] },
+  HU: { cur: 'Ft', tol: [3, 0.03],
+    urban: [[15, 30000], [25, 45000], [35, 60000], [45, 80000], [55, 100000], [65, 200000], [INF, 300000, 'fs']] },
+  SI: { cur: '€', tol: [3, 0.03],
+    urban: [[10, 40], [20, 250], [30, 500, 'pkt'], [50, 1000, 'pkt'], [INF, 1200, 'fs']],
+    rural: [[10, 40], [20, 80], [30, 160], [50, 500, 'pkt'], [INF, 1000, 'fs']] },
+  HR: { cur: '€', tol: [3, 0.03],
+    urban: [[10, 60], [20, 130], [30, 260], [50, 660, 'pkt'], [INF, 1320, 'fs']] },
+  RS: { cur: 'RSD', tol: [3, 0.03],
+    urban: [[10, 3000], [20, 5000], [30, 10000, 'pkt'], [50, 20000, 'pkt'], [INF, 30000, 'anz']],
+    rural: [[10, 3000], [20, 5000], [30, 10000, 'pkt'], [40, 20000, 'pkt'], [INF, 30000, 'anz']] },
+};
+FINES.LI = FINES.CH;
+const FINE_LAND = { CH: 'Schweizer', LI: 'Liechtensteiner', DE: 'deutschem', AT: 'österreichischem', FR: 'französischem', IT: 'italienischem', ES: 'spanischem',
+  PT: 'portugiesischem', MA: 'marokkanischem', PL: 'polnischem', CZ: 'tschechischem', HU: 'ungarischem', SI: 'slowenischem', HR: 'kroatischem', RS: 'serbischem' };
+// → null = keine Busse, undefined = kein Katalog für dieses Land
+function fineFor(cc, v, lim, hw) {
+  const F = FINES[cc];
+  if (!F) return undefined;
+  const tol = F.tol === 'ch' ? (v <= 100 ? 5 : v <= 150 ? 6 : 7) : v <= 100 ? F.tol[0] : v * F.tol[1];
+  const e = Math.floor(v - tol - lim);
   if (e < 1) return null;
-  const mw = /^motorway/.test(hw), urban = !mw && lim <= 50;
-  const tab = mw ? [[5, 20], [10, 60], [15, 120], [20, 180], [25, 260]] : urban ? [[5, 40], [10, 120], [15, 250]] : [[5, 40], [10, 100], [15, 160], [20, 240]];
-  for (const [m, chf] of tab) if (e <= m) return { e, chf };
-  const raser = (lim <= 30 && e >= 40) || (lim > 30 && lim <= 50 && e >= 50) || (lim > 50 && lim <= 80 && e >= 60) || (lim > 80 && e >= 80);
-  return { e, chf: 0, anzeige: true, raser };
+  const mw = /^motorway/.test(hw || ''), urban = !mw && lim <= 50;
+  const tab = (mw && F.mw) || (urban ? F.urban : F.rural || F.urban);
+  const [, amt, fl] = tab.find(r => e <= r[0]);
+  const raser = cc === 'CH' || cc === 'LI' ? (lim <= 30 && e >= 40) || (lim > 30 && lim <= 50 && e >= 50) || (lim > 50 && lim <= 80 && e >= 60) || (lim > 80 && e >= 80) : false;
+  return { e, cc, cur: F.cur, amt, fs: fl === 'fs' || raser, anz: fl === 'anz' || fl === 'fs' && !amt || raser, pkt: fl === 'pkt', raser };
+}
+const money = (cur, v) => `${cur} ${nf0.format(v)}`;
+function fineLabel(f) {
+  if (!f) return '';
+  if (f.raser) return '☠️ Raser';
+  const p = [];
+  if (f.amt) p.push(money(f.cur, f.amt));
+  if (f.fs) p.push('🪪 weg');
+  else if (f.anz && !f.amt) p.push('⚖️ Anzeige');
+  return p.join(' · ');
 }
 function limBucket(v, l) {
   if (l < 0) return -1;
@@ -2752,15 +2812,25 @@ function limitAnalysis(idx, L) {
     } else closeEv();
   }
   closeEv();
-  let chf = 0, anz = 0, raser = 0;
+  // Busse nach dem Land, in dem die Überschreitung passiert ist
+  const byCc = new Map(), noTab = new Set();
+  let fs = 0, anz = 0, raser = 0, hint = null;
   for (const e of events) {
-    e.fine = chFine(e.v, e.lim, L.hw[e.way] || '');
+    const i = idx[e.k], c = countryAt(P.lon[i], P.lat[i], hint);
+    if (c) hint = c;
+    e.cc = c ? c.c : L.cc;
+    e.fine = fineFor(e.cc, e.v, e.lim, L.hw[e.way]);
+    if (e.fine === undefined) { if (e.cc) noTab.add(e.cc); continue; }
     if (!e.fine) continue;
-    if (e.fine.anzeige) { anz++; if (e.fine.raser) raser++; } else chf += e.fine.chf;
+    const g = byCc.get(e.cc) || { cur: e.fine.cur, amt: 0 };
+    g.amt += e.fine.amt; byCc.set(e.cc, g);
+    if (e.fine.fs) fs++;
+    else if (e.fine.anz) anz++;
+    if (e.fine.raser) raser++;
   }
   events.sort((a, b) => b.max - a.max);
   const known = buckets.reduce((s, x) => s + x, 0);
-  return { buckets, known, unk, tot, events, chf, anz, raser };
+  return { buckets, known, unk, tot, events, byCc, noTab, fs, anz, raser };
 }
 function limitChart(tr, idx, L) {
   const { t, spd } = P, N = 120, span = Math.max(1, tr.end - tr.start);
@@ -2824,10 +2894,19 @@ function renderLimits(tr, idx, L) {
   }
   const sins = top.map(e => {
     const i = idx[e.k], nm = L.names[e.way] || 'Strasse ohne Namen', f = e.fine;
-    const fine = !f ? '' : f.anzeige ? (f.raser ? '☠️ Raser' : '⚖️ Anzeige') : `CHF ${f.chf}`;
+    const fine = fineLabel(f);
     return `<button class="sin" data-lk="${e.k}"><span class="sign">${e.lim}</span><span class="sin-m"><b>${nf0.format(e.v)} km/h</b> <em>+${nf0.format(e.max)}</em><small>${esc(nm)} · ${timeFmt.format(P.t[i])}${e.est ? ' · Limit geschätzt' : ''}</small></span><span class="fine">${fine}</span></button>`;
   }).join('');
-  const fineLine = A.chf || A.anz ? `<div class="fine-sum">💸 In der Schweiz wären das ca. <b>CHF ${nf0.format(A.chf)}</b>${A.anz ? ` + <b>${A.anz} Anzeige${A.anz > 1 ? 'n' : ''}</b>${A.raser ? ` (davon ${A.raser}× Rasertatbestand ☠️)` : ''}` : ''}.</div>` : `<div class="fine-sum">😇 Keine Busse – der Staat verdient heute nichts an dir.</div>`;
+  const groups = [...A.byCc].filter(([, g]) => g.amt > 0), one = A.byCc.size === 1 ? [...A.byCc.keys()][0] : null;
+  const extras = [A.fs ? `<b>${A.fs}× Führerschein weg</b>` : '', A.anz ? `<b>${A.anz} Anzeige${A.anz > 1 ? 'n' : ''}</b>` : '', A.raser ? `davon ${A.raser}× Rasertatbestand ☠️` : ''].filter(Boolean);
+  let fineLine;
+  if (groups.length || extras.length) {
+    const amounts = groups.map(([cc, g]) => `${groups.length > 1 ? flag(cc) + ' ' : ''}<b>${money(g.cur, g.amt)}</b>`).join(' · ');
+    const intro = one && FINE_LAND[one] ? `Nach ${FINE_LAND[one]} Tarif ${flag(one)} wären das ca.` : 'Nach Landestarif wären das ca.';
+    fineLine = `<div class="fine-sum">💸 ${intro} ${[amounts, ...extras].filter(Boolean).join(' + ')}.</div>`;
+  } else if (A.noTab.size && A.events.length) fineLine = `<div class="fine-sum">🤷 Für ${[...A.noTab].map(flag).join(' ')} ist kein Bussenkatalog hinterlegt – geschwiegen wird trotzdem nicht.</div>`;
+  else fineLine = `<div class="fine-sum">😇 Keine Busse – der Staat verdient heute nichts an dir.</div>`;
+  if (A.noTab.size && (groups.length || extras.length)) fineLine += `<p class="hint">Ohne Tarif: ${[...A.noTab].map(flag).join(' ')}</p>`;
   box.innerHTML = `<div class="lim-head">🚦 Tempo vs. Limit <span class="muted">· ${mood}</span></div>
     <div class="lim-big"><b>${nf0.format(obey)} %</b><span>der Zeit im Limit</span></div>
     <div class="lbar">${A.buckets.map((b, j) => `<i style="width:${pct(j)}%;background:${LIM_COL[j]}"></i>`).join('')}</div>
@@ -2835,7 +2914,7 @@ function renderLimits(tr, idx, L) {
     ${limitChart(tr, idx, L)}
     ${sins ? `<div class="lim-sub">Schlimmste Stellen</div>${sins}` : ''}
     ${fineLine}
-    <p class="hint">Limit bekannt für ${nf0.format(100 * A.known / Math.max(1, A.tot))} % der Fahrzeit (OpenStreetMap, teils aus Strassentyp geschätzt). Bussen: Spass-Rechnung nach Schweizer Ordnungsbussen, GPS-Tempo, Radar-Toleranz abgezogen – keine Rechtsberatung.</p>`;
+    <p class="hint">Limit bekannt für ${nf0.format(100 * A.known / Math.max(1, A.tot))} % der Fahrzeit (OpenStreetMap, teils aus Strassentyp geschätzt). Bussen: Spass-Rechnung nach dem Bussgeldkatalog des jeweiligen Landes (ca., Pkw, Ersttäter, Toleranz abgezogen), GPS-Tempo – keine Rechtsberatung.</p>`;
   if (!mapReady || selTrip !== tr) return;
   map.getSource('sel').setData(limitMapData(tr, idx, L));
   clearLimMarkers();
@@ -3220,7 +3299,7 @@ async function main() {
 window.__erkunder = { get R() { return R; }, get CF() { return CF; }, get P() { return P; }, computeTrips, coverageStats, findTarget, importGpx, drive, onDrivePos, planRoute, computeWorld, worldStats, classifyModes, get MODE() { return MODE; }, get CM() { return CM; }, parsePhotos, photoLegs, routeToPoints, importPhotos, get WORLD() { return WORLD; }, findGaps, fillGaps, get route() { return route; }, get G() { return G; },
   get ZHC() { return ZHC; }, get CUR() { return CUR; }, get REGION() { return REGION; }, getRegion, withArea, startExplore, badgeStats, badgeState, cityVisits, loadCities,
   buildSegs, openTimeTravel, closeTimeTravel, openTrip, setLayerMode, yearStats, hideRange, unhideRange, get HIDE() { return HIDE; }, buildPoints, get tags() { return tags; },
-  migrateUploads, flushUploads, get statsTab() { return statsTab; }, set statsTab(v) { statsTab = v; }, renderStats, level, get WB() { return WB; }, idb, rebuildAll, get batches() { return batches; }, set batches(v) { batches = v; }, ingest, set P(v) { P = v; }, set MODE(v) { MODE = v; }, renderTracks, processRegion, get map() { return map; }, parseLim, wayLimit, chFine, tripLimits, limitAnalysis, tripPoints, get selTrip() { return selTrip; } };
+  migrateUploads, flushUploads, get statsTab() { return statsTab; }, set statsTab(v) { statsTab = v; }, renderStats, level, get WB() { return WB; }, idb, rebuildAll, get batches() { return batches; }, set batches(v) { batches = v; }, ingest, set P(v) { P = v; }, set MODE(v) { MODE = v; }, renderTracks, processRegion, get map() { return map; }, parseLim, wayLimit, fineFor, renderLimits, tripLimits, limitAnalysis, tripPoints, get selTrip() { return selTrip; } };
 
 main();
 })();
