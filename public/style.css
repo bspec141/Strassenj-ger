@@ -264,3 +264,29 @@ body.timetravel #ttBar { display: block; bottom: calc(var(--sab) + 10px); }
 .sinmk { display: flex; align-items: center; cursor: pointer; }
 .sinmk .sign { width: 28px; height: 28px; font-size: 11px; border-width: 3px; }
 .sinmk .sinv { margin-left: -5px; padding: 2px 6px 2px 8px; background: #d32f2f; color: #fff; font-weight: 600; font-size: 12px; border-radius: 0 4px 4px 0; }
+
+/* Story */
+#saProbe { position: fixed; left: 0; width: 1px; top: env(safe-area-inset-top); height: env(safe-area-inset-bottom); visibility: hidden; pointer-events: none; }
+#story { position: fixed; inset: 0; z-index: 60; }
+#storyCv { position: absolute; inset: 0; pointer-events: none; }
+.st-x { position: absolute; top: calc(env(safe-area-inset-top) + 10px); right: 12px; width: 36px; height: 36px; border-radius: 50%;
+  border: 0; background: rgba(0,0,0,.35); color: #fff; font-size: 16px; }
+.st-ctrl { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 80px);
+  display: flex; gap: 6px; padding: 6px; border-radius: 12px; background: rgba(17,19,23,.85); border: 1px solid var(--line);
+  opacity: 0; pointer-events: none; transition: opacity .2s; }
+#story.paused .st-ctrl { opacity: 1; pointer-events: auto; }
+.st-ctrl button { border: 0; background: var(--panel2); color: var(--text); font: inherit; font-size: 14px; padding: 8px 12px; border-radius: 8px; min-width: 44px; }
+.st-ctrl button.on { background: var(--accent); color: #0b1220; }
+.st-share { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 136px); }
+.st-rec { position: absolute; top: calc(env(safe-area-inset-top) + 18px); left: 14px; color: #ff5d5d; font-size: 12px; font-weight: 600; display: none; }
+#story.recording .st-rec { display: block; }
+#story.recording .st-x { opacity: .4; }
+body.story #hud, body.story #dock, body.story #locateBtn, body.story #layerBtn, body.story #driveBtn, body.story #fog, body.story #exploreCard, body.story #routeCard, body.story .maplibregl-ctrl-top-right,
+body.story .maplibregl-marker, body.story #ttBar, body.story #tripCard, body.story #layerCard, body.story #driveBar { display: none !important; }
+body.story .maplibregl-ctrl-bottom-right { display: none; }
+.story-pick .seg { display: flex; background: var(--panel2); border-radius: 8px; padding: 3px; margin-bottom: 10px; }
+.story-pick .seg button { flex: 1; border: 0; background: none; color: var(--muted); font: inherit; padding: 7px 0; border-radius: 6px; }
+.story-pick .seg button.on { background: var(--panel); color: var(--text); }
+.st-nav { align-items: center; margin-bottom: 10px; }
+.st-nav .btn { width: 44px; flex: none; }
+.st-label { flex: 1; text-align: center; font-weight: 600; }

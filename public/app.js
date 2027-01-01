@@ -752,6 +752,11 @@ async function initMap() {
   map.addLayer({ id: 'target-pt', type: 'circle', source: 'target', filter: ['==', ['geometry-type'], 'Point'],
     paint: { 'circle-radius': 9, 'circle-color': '#f59e0b', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
 
+  map.addSource('sat', { type: 'raster', tileSize: 256, maxzoom: 18, attribution: 'Esri, Maxar, Earthstar Geographics',
+    tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'] });
+  map.addLayer({ id: 'sat', type: 'raster', source: 'sat', layout: { visibility: 'none' },
+    paint: { 'raster-brightness-max': 0.72, 'raster-saturation': -0.15, 'raster-fade-duration': 150 } }, before);
+  map.on('render', () => { if (story.on) drawStory(); });
   map.addSource('tracks', { type: 'geojson', data: empty(), tolerance: 0.6 });
   map.addSource('live', { type: 'geojson', data: empty() });
   for (const src of ['tracks', 'live']) {
@@ -792,7 +797,7 @@ async function initMap() {
     new maplibregl.Popup({ closeButton: false }).setLngLat(f.geometry.coordinates).setHTML(`<b>${esc(f.properties.n)}</b><br>${km(f.properties.e * 1000)} km erkundet`).addTo(map);
   });
   map.on('move', scheduleFog);
-  window.addEventListener('resize', scheduleFog);
+  window.addEventListener('resize', () => { scheduleFog(); if (story.on) sizeStoryCanvas(); });
   map.addSource('me', { type: 'geojson', data: empty() });
   map.addLayer({ id: 'me-halo', type: 'circle', source: 'me', paint: { 'circle-radius': 18, 'circle-color': '#3d8bff', 'circle-opacity': 0.2 } });
   map.addLayer({ id: 'me', type: 'circle', source: 'me', paint: { 'circle-radius': 8, 'circle-color': '#3d8bff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
@@ -2452,6 +2457,318 @@ function ttPlay(on) {
   tt.raf = requestAnimationFrame(step);
 }
 
+// ───────────────────────── Story (animierter Rückblick) ─────────────────────────
+const ST_COL = ['#4ea8ff', '#ff5d8f', '#9b7bff', '#35d0ba', '#ffb347', '#7fcf5a', '#ff7a45', '#4dd9ff', '#e879f9', '#facc15', '#60a5fa', '#f87171'];
+const ST_DUR = { year: 36, month: 24, week: 16, trip: 12 };
+const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const story = { on: false };
+let storyPick = { mode: 'year', i: -1 };
+const mercX = lon => (lon + 180) / 360;
+const mercY = lat => { const s = Math.sin(lat * Math.PI / 180); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); };
+const unMercY = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI;
+function weekStart(t) { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d.getTime(); }
+function isoWeek(t) { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 3 - (d.getDay() + 6) % 7); const w1 = new Date(d.getFullYear(), 0, 4); return 1 + Math.round(((d - w1) / 864e5 - 3 + (w1.getDay() + 6) % 7) / 7); }
+
+// Zeiträume mit Touren, neueste zuletzt
+function storyPeriods(mode) {
+  const m = new Map();
+  for (const tr of computeTrips()) {
+    const d = new Date(tr.start);
+    const a = mode === 'year' ? new Date(d.getFullYear(), 0, 1).getTime() : mode === 'month' ? new Date(d.getFullYear(), d.getMonth(), 1).getTime() : weekStart(tr.start);
+    m.set(a, (m.get(a) || 0) + tr.dist);
+  }
+  return [...m].filter(([, dist]) => dist >= 1000).map(([a]) => {
+    const d = new Date(a);
+    const b = mode === 'year' ? new Date(d.getFullYear() + 1, 0, 1).getTime() : mode === 'month' ? new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() : a + 7 * 864e5;
+    return { mode, a, b };
+  }).sort((p, q) => p.a - q.a);
+}
+function periodLabel(p) {
+  const d = new Date(p.a);
+  if (p.mode === 'year') return `${d.getFullYear()}`;
+  if (p.mode === 'month') return `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  if (p.mode === 'week') { const e = new Date(p.b - 864e5); return `${d.getDate()}.${d.getMonth() === e.getMonth() ? '' : ` ${MONTHS[d.getMonth()].slice(0, 3)}.`} – ${e.getDate()}. ${MONTHS[e.getMonth()].slice(0, 3)}. ${e.getFullYear()}`; }
+  return dateFmt.format(p.a);
+}
+
+function buildStory(p) {
+  const spacing = p.mode === 'year' ? 60 : p.mode === 'month' ? 25 : 10;
+  const segs = buildSegs().list.filter(s => (s.te || s.t) >= p.a && s.t < p.b);
+  const X = [], Y = [], T = [], C = [], K = [], B = [];
+  let cum = 0, minX = 1, minY = 1, maxX = 0, maxY = 0;
+  const bucketOf = t => {
+    const d = new Date(t);
+    if (p.mode === 'year') return d.getMonth();
+    if (p.mode === 'month') return Math.floor((d.getDate() - 1 + (new Date(d.getFullYear(), d.getMonth(), 1).getDay() + 6) % 7) / 7);
+    if (p.mode === 'week') return (d.getDay() + 6) % 7;
+    return 0;
+  };
+  for (const s of segs) {
+    const n = s.c.length, te = s.te || s.t;
+    let lx = null, ly = null;
+    for (let k = 0; k < n; k++) {
+      const t = s.t + (te - s.t) * (n > 1 ? k / (n - 1) : 0);
+      if (t < p.a || t >= p.b) continue;
+      const [lon, lat] = s.c[k];
+      if (lx !== null && k < n - 1 && haversine(ly, lx, lat, lon) < spacing) continue;
+      if (lx !== null) cum += haversine(ly, lx, lat, lon);
+      const x = mercX(lon), y = mercY(lat);
+      X.push(x); Y.push(y); T.push(t); C.push(cum); K.push(lx === null ? 1 : 0); B.push(bucketOf(t));
+      if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+      lx = lon; ly = lat;
+    }
+  }
+  const order = X.map((_, i) => i).sort((i, j) => T[i] - T[j] || i - j);
+  const sorted = order.every((v, i) => v === i);
+  const pick = a => sorted ? a : order.map(i => a[i]);
+  const trips = computeTrips().filter(tr => tr.start >= p.a && tr.start < p.b).map(tr => tr.start).sort((x, y) => x - y);
+  let nb = 1, firstB = 0;
+  if (p.mode === 'year') nb = 12;
+  else if (p.mode === 'week') nb = 7;
+  else if (p.mode === 'month') { const d = new Date(p.a); nb = bucketOf(new Date(d.getFullYear(), d.getMonth() + 1, 0).getTime()) + 1; }
+  return { p, X: Float64Array.from(pick(X)), Y: Float64Array.from(pick(Y)), T: Float64Array.from(pick(T)), C: Float64Array.from(pick(C)),
+    K: Uint8Array.from(pick(K)), B: Uint8Array.from(pick(B)), n: X.length, total: cum, trips, days: new Set(trips.map(t => new Date(t).toDateString())).size, nb, firstB, box: [minX, minY, maxX, maxY] };
+}
+
+function insets() {
+  const pr = $('saProbe');
+  return pr ? [pr.offsetTop, pr.offsetHeight] : [0, 0];
+}
+const STORY_HIDE = ['tracks', 'tracks-glow', 'driven', 'driven-glow', 'live', 'live-glow', 'sel', 'sel-casing', 'me', 'me-halo', 'countries-fill', 'countries-line', 'cities-pt', 'tt', 'tt-glow', 'tt-head', 'target-line', 'target-pt', 'route', 'route-casing', 'route-stops'];
+
+function openStory(p, record = false) {
+  const S = buildStory(p);
+  if (S.n < 2) { toast('Keine Spuren in diesem Zeitraum'); return; }
+  closePanels();
+  if (tt.on) closeTimeTravel();
+  story.S = S; story.on = true; story.prog = 0; story.hold = 0; story.playing = true; story.speed = 1; story.rec = null; story.file = null;
+  story.vis = {};
+  for (const id of STORY_HIDE) if (map.getLayer(id)) { story.vis[id] = map.getLayoutProperty(id, 'visibility') || 'visible'; map.setLayoutProperty(id, 'visibility', 'none'); }
+  if (map.getLayer('sat')) map.setLayoutProperty('sat', 'visibility', cfg.storySat === false ? 'none' : 'visible');
+  $('stSat').classList.toggle('on', cfg.storySat !== false);
+  document.body.classList.add('story');
+  $('story').classList.remove('hidden');
+  sizeStoryCanvas();
+  story.cam = null;
+  storyCam(0, true);
+  updateStoryUi();
+  if (record) startRecording();
+  story.last = performance.now();
+  cancelAnimationFrame(story.raf);
+  story.raf = requestAnimationFrame(storyTick);
+}
+function closeStory() {
+  if (!story.on) return;
+  if (story.rec) stopRecording(true);
+  story.on = false;
+  cancelAnimationFrame(story.raf);
+  for (const [id, v] of Object.entries(story.vis || {})) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', v);
+  if (map.getLayer('sat')) map.setLayoutProperty('sat', 'visibility', 'none');
+  document.body.classList.remove('story');
+  $('story').classList.add('hidden');
+  map.triggerRepaint();
+}
+function sizeStoryCanvas() {
+  const cv = $('storyCv'), dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = Math.round(innerWidth * dpr); cv.height = Math.round(innerHeight * dpr);
+  cv.style.width = innerWidth + 'px'; cv.style.height = innerHeight + 'px';
+  story.dpr = dpr;
+}
+function storyIndex(S, prog) {
+  const D = prog * S.total;
+  let lo = 0, hi = S.n - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (S.C[mid] <= D) lo = mid; else hi = mid - 1; }
+  let f = 0;
+  if (lo < S.n - 1 && !S.K[lo + 1]) { const dd = S.C[lo + 1] - S.C[lo]; f = dd > 0 ? Math.min(1, (D - S.C[lo]) / dd) : 0; }
+  return { i: lo, f, D };
+}
+// Kamera: Ausschnitt um die letzten Kilometer, weich nachgeführt
+function storyCam(dt, snap) {
+  const S = story.S, W = innerWidth, H = innerHeight, [sat, sab] = insets();
+  const top = sat + 150, bot = sab + 90, pad = 36;
+  let bx0, by0, bx1, by1, hx = null, hy = null;
+  if (story.prog >= 1) [bx0, by0, bx1, by1] = S.box;
+  else {
+    const { i, f } = storyIndex(S, story.prog);
+    hx = S.X[i] + (i < S.n - 1 ? (S.X[i + 1] - S.X[i]) * f : 0), hy = S.Y[i] + (i < S.n - 1 ? (S.Y[i + 1] - S.Y[i]) * f : 0);
+    const win = Math.min(400e3, Math.max(S.p.mode === 'trip' ? S.total * 0.35 : 15e3, S.total * 0.07)), Dmin = S.C[i] - win;
+    bx0 = bx1 = hx; by0 = by1 = hy;
+    const step = Math.max(1, Math.floor((i + 1) / 4000));
+    for (let j = i; j >= 0 && S.C[j] >= Dmin; j -= step) { const x = S.X[j], y = S.Y[j]; if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
+    const minSpan = { year: 40e3, month: 18e3, week: 8e3, trip: 3e3 }[S.p.mode] / 40075e3 / Math.cos(unMercY(hy) * Math.PI / 180);
+    const cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2;
+    if (bx1 - bx0 < minSpan) { bx0 = cx - minSpan / 2; bx1 = cx + minSpan / 2; }
+    if (by1 - by0 < minSpan) { by0 = cy - minSpan / 2; by1 = cy + minSpan / 2; }
+  }
+  const aw = W - 2 * pad, ah = H - top - bot;
+  let z = Math.log2(Math.min(aw / ((bx1 - bx0) * 512 || 1e-9), ah / ((by1 - by0) * 512 || 1e-9)));
+  z = Math.max(2, Math.min(story.prog >= 1 ? 13 : 14, z));
+  const scale = 512 * 2 ** z, cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2 - ((top - bot) / 2) / scale;
+  if (!story.cam || snap) story.cam = { x: cx, y: cy, z };
+  else {
+    const k = 1 - Math.exp(-dt / 0.6), kz = 1 - Math.exp(-dt / 1.1);
+    story.cam.x += (cx - story.cam.x) * k; story.cam.y += (cy - story.cam.y) * k; story.cam.z += (z - story.cam.z) * kz;
+    // Kopf nie aus dem Bild laufen lassen
+    if (hx !== null) {
+      const sc = 512 * 2 ** story.cam.z, m = 40;
+      const sx = (hx - story.cam.x) * sc + W / 2, sy = (hy - story.cam.y) * sc + H / 2;
+      if (sx < m) story.cam.x -= (m - sx) / sc; else if (sx > W - m) story.cam.x += (sx - W + m) / sc;
+      if (sy < top) story.cam.y -= (top - sy) / sc; else if (sy > H - bot) story.cam.y += (sy - H + bot) / sc;
+    }
+  }
+  map.jumpTo({ center: [story.cam.x * 360 - 180, unMercY(story.cam.y)], zoom: story.cam.z });
+}
+function storyTick(now) {
+  if (!story.on) return;
+  const dt = Math.min(0.1, (now - story.last) / 1000); story.last = now;
+  const S = story.S;
+  if (story.playing) {
+    if (story.prog < 1) story.prog = Math.min(1, story.prog + dt * story.speed / ST_DUR[S.p.mode]);
+    else {
+      story.hold += dt;
+      if (story.hold > 3.5) { story.playing = false; if (story.rec) stopRecording(false); updateStoryUi(); }
+    }
+  }
+  storyCam(dt, false);
+  map.triggerRepaint();
+  story.raf = requestAnimationFrame(storyTick);
+}
+function updateStoryUi() {
+  $('stPlay').textContent = story.playing ? '❚❚' : story.prog >= 1 ? '↺' : '▶';
+  $('stSpeed').textContent = `${story.speed}×`;
+  $('story').classList.toggle('paused', !story.playing || story.prog >= 1 && story.hold > 3.5);
+  $('story').classList.toggle('recording', !!story.rec);
+  $('stShare').classList.toggle('hidden', !story.file || !!story.rec);
+}
+// Zeichnet Spuren + Beschriftung – im render-Event der Karte, damit beides im selben Bild ist
+function drawStory() {
+  if (!story.on || !story.S) return;
+  const S = story.S, cv = $('storyCv'), g = cv.getContext('2d'), dpr = story.dpr, W = innerWidth, H = innerHeight;
+  const c = map.getCenter(), z = map.getZoom(), scale = 512 * 2 ** z, cx = mercX(c.lng), cy = mercY(c.lat);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  const { i: cur, f } = storyIndex(S, story.prog);
+  const paths = new Map(), P2 = b => { let p = paths.get(b); if (!p) paths.set(b, p = new Path2D()); return p; };
+  let lx = -1e9, ly = -1e9, lb = -1;
+  for (let i = 0; i <= cur; i++) {
+    const sx = (S.X[i] - cx) * scale + W / 2, sy = (S.Y[i] - cy) * scale + H / 2, b = S.B[i];
+    if (S.K[i]) { P2(b).moveTo(sx, sy); lx = sx; ly = sy; lb = b; continue; }
+    if (i < cur && Math.abs(sx - lx) + Math.abs(sy - ly) < 1.2 && b === lb) continue;
+    P2(lb).lineTo(sx, sy);
+    if (b !== lb) P2(b).moveTo(sx, sy);
+    lx = sx; ly = sy; lb = b;
+  }
+  let hx = (S.X[cur] - cx) * scale + W / 2, hy = (S.Y[cur] - cy) * scale + H / 2;
+  if (f > 0 && cur < S.n - 1) { hx += (S.X[cur + 1] - S.X[cur]) * scale * f; hy += (S.Y[cur + 1] - S.Y[cur]) * scale * f; P2(lb).lineTo(hx, hy); }
+  const col = b => S.p.mode === 'trip' ? ST_COL[0] : ST_COL[b % ST_COL.length];
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  for (const [b, p] of paths) { g.strokeStyle = col(b); g.globalAlpha = 0.22; g.lineWidth = 7; g.stroke(p); }
+  g.globalAlpha = 1;
+  for (const [b, p] of paths) { g.strokeStyle = col(b); g.lineWidth = 2.4; g.stroke(p); }
+  // Kopf
+  if (story.prog < 1) {
+    const hc = col(S.B[cur]), rg = g.createRadialGradient(hx, hy, 0, hx, hy, 16);
+    rg.addColorStop(0, hc); rg.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = rg; g.globalAlpha = 0.8; g.beginPath(); g.arc(hx, hy, 16, 0, 7); g.fill();
+    g.globalAlpha = 1; g.fillStyle = '#fff'; g.beginPath(); g.arc(hx, hy, 4.5, 0, 7); g.fill();
+  }
+  // Beschriftung
+  const [sat, sab] = insets(), FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+  let gr = g.createLinearGradient(0, 0, 0, sat + 190); gr.addColorStop(0, 'rgba(0,0,0,.6)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, sat + 190);
+  gr = g.createLinearGradient(0, H - sab - 120, 0, H); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,.6)');
+  g.fillStyle = gr; g.fillRect(0, H - sab - 120, W, sab + 120);
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 8;
+  const km0 = Math.min(S.total, story.prog * S.total) / 1000;
+  g.fillStyle = '#fff'; g.font = `700 42px ${FONT}`;
+  g.fillText(`${km0 >= 100 ? '≈ ' : ''}${km0 >= 100 ? nf0.format(km0) : nf1.format(km0)} km`, W / 2, sat + 62);
+  const tNow = story.prog >= 1 ? S.p.b - 1 : S.T[cur], dN = new Date(tNow);
+  const sub = story.prog >= 1 ? (S.p.mode === 'trip' ? `${timeFmt.format(S.p.a + 1000)}–${timeFmt.format(S.p.b - 1000)}` : `${S.days} ${S.days === 1 ? 'Tag' : 'Tage'} unterwegs`) : S.p.mode === 'year' ? `${MONTHS[dN.getMonth()]} ${dN.getFullYear()}` : S.p.mode === 'trip' ? timeFmt.format(tNow) : dN.toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'long' });
+  g.fillStyle = story.prog >= 1 ? '#fff' : col(S.B[cur]); g.font = `600 17px ${FONT}`;
+  g.fillText(sub, W / 2, sat + 90);
+  g.fillStyle = 'rgba(255,255,255,.85)'; g.font = `500 22px ${FONT}`;
+  g.fillText(S.p.mode === 'year' ? `Mein Jahr ${new Date(S.p.a).getFullYear()}` : S.p.mode === 'trip' ? dateFmt.format(S.p.a) : periodLabel(S.p), W / 2, sat + 124);
+  // unten: Touren + Fortschritt
+  let nt = 0; { let lo = 0, hi = S.trips.length; while (lo < hi) { const m = (lo + hi) >> 1; if (S.trips[m] <= tNow) lo = m + 1; else hi = m; } nt = lo; }
+  g.fillStyle = '#fff'; g.font = `600 17px ${FONT}`;
+  g.fillText(S.p.mode === 'trip' ? durFmt(tNow - S.p.a) : `${nf0.format(nt)} ${nt === 1 ? 'Tour' : 'Touren'}`, W / 2, H - sab - 44);
+  g.shadowBlur = 0;
+  const bx = 20, bw = W - 40, by = H - sab - 26, gap = S.nb > 1 ? 4 : 0, sw = (bw - gap * (S.nb - 1)) / S.nb;
+  const curB = story.prog >= 1 ? S.nb : S.B[cur];
+  for (let b = 0; b < S.nb; b++) {
+    const x = bx + b * (sw + gap);
+    g.fillStyle = 'rgba(255,255,255,.25)'; g.fillRect(x, by, sw, 3);
+    let fill = b < curB ? 1 : b > curB ? 0 : 0;
+    if (b === curB && story.prog < 1) {
+      if (S.nb === 1) fill = story.prog;
+      else { const bs = bucketStart(S.p, b), be = bucketStart(S.p, b + 1); fill = Math.max(0, Math.min(1, (tNow - bs) / Math.max(1, be - bs))); }
+    }
+    if (fill > 0) { g.fillStyle = col(b); g.fillRect(x, by, sw * fill, 3); }
+  }
+  g.fillStyle = 'rgba(255,255,255,.5)'; g.font = `500 11px ${FONT}`; g.textAlign = 'left';
+  g.fillText('Strassenjäger', bx, H - sab - 8);
+  g.textAlign = 'right'; g.fillText(map.getLayoutProperty('sat', 'visibility') === 'visible' ? '© Esri, Maxar · OpenStreetMap' : '© OpenStreetMap', bx + bw, H - sab - 8);
+  if (story.rec) {
+    const r = story.rec, mc = map.getCanvas();
+    r.g.drawImage(mc, 0, 0, r.cv.width, r.cv.height);
+    r.g.drawImage(cv, 0, 0, r.cv.width, r.cv.height);
+  }
+}
+function durFmt(ms) { const m = Math.round(ms / 60000); return m < 60 ? `${m} Min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; }
+function bucketStart(p, b) {
+  const d = new Date(p.a);
+  if (p.mode === 'year') return new Date(d.getFullYear(), b, 1).getTime();
+  if (p.mode === 'week') return p.a + b * 864e5;
+  if (p.mode === 'month') { const off = (d.getDay() + 6) % 7; return Math.min(p.b, Math.max(p.a, new Date(d.getFullYear(), d.getMonth(), 1 + b * 7 - off).getTime())); }
+  return b ? p.b : p.a;
+}
+
+// Video: Karte + Beschriftung in eine Leinwand, per MediaRecorder aufnehmen
+function startRecording() {
+  const src = $('storyCv'), cv = document.createElement('canvas');
+  const k = Math.min(1, 1080 / src.width);
+  cv.width = Math.round(src.width * k / 2) * 2; cv.height = Math.round(src.height * k / 2) * 2;
+  const types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
+  const type = window.MediaRecorder ? types.find(t => MediaRecorder.isTypeSupported(t)) : null;
+  if (!type || !cv.captureStream) { toast('Video wird von diesem Browser nicht unterstützt'); return; }
+  const rec = new MediaRecorder(cv.captureStream(30), { mimeType: type, videoBitsPerSecond: 8e6 });
+  const chunks = [];
+  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  story.rec = { cv, g: cv.getContext('2d'), rec, chunks, type };
+  rec.start(1000);
+  updateStoryUi();
+}
+function stopRecording(cancel) {
+  const r = story.rec;
+  if (!r) return;
+  story.rec = null;
+  r.rec.onstop = () => {
+    if (cancel || !r.chunks.length) { updateStoryUi(); return; }
+    const ext = r.type.includes('mp4') ? 'mp4' : 'webm';
+    const name = `strassenjaeger-${periodLabel(story.S.p).replace(/[^\w\d]+/g, '-').replace(/^-|-$/g, '')}.${ext}`;
+    story.file = new File(r.chunks, name, { type: r.type.split(';')[0] });
+    updateStoryUi();
+  };
+  r.rec.stop();
+}
+function renderStoryPick() {
+  const list = storyPeriods(storyPick.mode);
+  if (!list.length) return '';
+  if (storyPick.i < 0 || storyPick.i >= list.length) storyPick.i = list.length - 1;
+  const p = list[storyPick.i];
+  return `<div class="story-pick"><div class="seg">${[['year', 'Jahr'], ['month', 'Monat'], ['week', 'Woche']].map(([m, l]) => `<button data-smode="${m}" class="${m === storyPick.mode ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="row st-nav"><button class="btn" id="stPrev" ${storyPick.i ? '' : 'disabled'}>‹</button><span class="st-label">${periodLabel(p)}</span><button class="btn" id="stNext" ${storyPick.i < list.length - 1 ? '' : 'disabled'}>›</button></div>
+    <div class="row"><button class="btn primary" id="stGo" style="flex:1">Abspielen</button><button class="btn" id="stVid" style="flex:1">Als Video</button></div></div>`;
+}
+// Teilen braucht auf iOS einen Tipp – deshalb eigener Knopf statt automatisch
+async function shareStoryFile() {
+  const f = story.file;
+  if (!f) return;
+  if (navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click();
+}
+function currentPick() { const list = storyPeriods(storyPick.mode); return list[Math.max(0, Math.min(list.length - 1, storyPick.i))]; }
+
 // ───────────────────────── Tour-Details ─────────────────────────
 let selTrip = null;
 function tripPoints(tr) {
@@ -2989,7 +3306,9 @@ function renderYear() {
     for (const c of Y.countries) h += `<span class="flagchip${Y.firstTime.some(f => (f.code || f.name) === c.code) ? ' new' : ''}">${flag(c.code)} ${esc(c.name)} <small>${km(c.d)} km</small></span>`;
     h += '</div>';
   }
-  h += `<div class="row" style="margin-top:14px"><button class="btn primary" id="yrShare" style="flex:1">Als Bild teilen</button><button class="btn" id="yrPlay">Abspielen</button></div>`;
+  h += `<div class="row" style="margin-top:14px"><button class="btn" id="yrShare" style="flex:1">Als Bild teilen</button></div>`;
+  const sp = renderStoryPick();
+  if (sp) h += `<h3>Story</h3>${sp}`;
   return h;
 }
 async function shareYear() {
@@ -3135,7 +3454,11 @@ function bindUi() {
     if (e.target.closest('#showAll')) return showAllTrips();
     if (e.target.closest('#openTT')) return openTimeTravel();
     if (e.target.closest('#yrShare')) return shareYear();
-    if (e.target.closest('#yrPlay')) { const Y = yearStats(reviewYear); return openTimeTravel(Y.a, Math.min(Y.b, Date.now())); }
+    const sm = e.target.closest('[data-smode]'); if (sm) { storyPick = { mode: sm.dataset.smode, i: -1 }; return renderStats(); }
+    if (e.target.closest('#stPrev')) { storyPick.i--; return renderStats(); }
+    if (e.target.closest('#stNext')) { storyPick.i++; return renderStats(); }
+    if (e.target.closest('#stGo')) return openStory(currentPick());
+    if (e.target.closest('#stVid')) return openStory(currentPick(), true);
     if (e.target.closest('#showCountriesMap')) { closePanels(); setLayerMode('countries'); if (WORLD?.bounds) map.fitBounds(WORLD.bounds, { padding: 60, duration: 900 }); return; }
     const tb = e.target.closest('[data-tab]'); if (tb) { statsTab = tb.dataset.tab; renderStats(); $('statsBody').scrollTop = 0; return; }
     const yb = e.target.closest('[data-year]'); if (yb) { reviewYear = +yb.dataset.year; renderStats(); return; }
@@ -3177,7 +3500,17 @@ function bindUi() {
     if (s) { const i = tripPoints(selTrip)[+s.dataset.lk]; if (i != null) map.flyTo({ center: [P.lon[i], P.lat[i]], zoom: 16 }); }
   });
   $('tpVeh').addEventListener('click', async () => { if (!selTrip) return; await toggleVehicle(selTrip.start, selTrip.end); openTrip(selTrip.start); });
-  $('tpPlay').addEventListener('click', () => { if (!selTrip) return; const tr = selTrip; closeTrip(); openTimeTravel(tr.start - 1000, tr.end + 1000); });
+  $('tpPlay').addEventListener('click', () => { if (!selTrip) return; const tr = selTrip; closeTrip(); openStory({ mode: 'trip', a: tr.start - 1000, b: tr.end + 1000 }); });
+  $('story').addEventListener('click', e => {
+    if (e.target.closest('#stClose')) return closeStory();
+    if (e.target.closest('#stSpeed')) { story.speed = story.speed === 1 ? 2 : story.speed === 2 ? 4 : 1; return updateStoryUi(); }
+    if (e.target.closest('#stSat')) { cfg.storySat = cfg.storySat === false; saveCfg(); map.setLayoutProperty('sat', 'visibility', cfg.storySat ? 'visible' : 'none'); $('stSat').classList.toggle('on', cfg.storySat); return; }
+    if (e.target.closest('#stRec')) { const p = story.S.p; closeStory(); return openStory(p, true); }
+    if (e.target.closest('#stShare')) return shareStoryFile();
+    if (story.prog >= 1 && !story.playing) { story.prog = 0; story.hold = 0; story.cam = null; storyCam(0, true); }
+    if (story.rec) return;
+    story.playing = !story.playing; story.last = performance.now(); updateStoryUi();
+  });
   $('tpSynth').addEventListener('click', () => { if (selTrip && confirm('Rekonstruierte (ergänzte) Teile dieser Tour entfernen? Echte GPS-Punkte bleiben.')) removeSynth(selTrip); });
   $('tpHide').addEventListener('click', async () => {
     if (!selTrip || !confirm('Diese Tour ausblenden? Sie zählt dann nirgends mehr. (Rückgängig unter ⚙ Optionen → Ausgeblendet)')) return;

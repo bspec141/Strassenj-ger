@@ -66,6 +66,7 @@ Fertig: Overland schickt die Punkte automatisch, die Web-App holt sie beim Öffn
   (grün im Limit → rot über +20), zeigt die schlimmsten Stellen mit Tempo-Schild und eine Spass-Rechnung nach dem
   Bussgeldkatalog des Landes, in dem du gefahren bist (CH, DE, AT, FR, IT, ES, PT, MA, PL, CZ, HU, SI, HR, RS, LI; ca.). Nur für Touren mit echtem GPS-Tempo; Ergebnis wird auf dem Handy gespeichert
 - **Jahresrückblick**: km, Länder, Entdeckertage, Monate, Rekorde – als Bild teilbar
+- **Story**: Jahr, Monat, Woche oder eine Tour als animierte Karte abspielen (Satellit, Farbe pro Monat/Woche/Tag) und als Video teilen
 - **Orte**: Länder mit Fortschritt, Kontinente, besuchte Städte ab 15'000 Einw. (Natural Earth),
   pro Stadt „% der Strassen erkundet“
 - **Live-Modus**: Bildschirm bleibt an, Karte folgt dir, Strassen leuchten live auf, Tempo + neue km
