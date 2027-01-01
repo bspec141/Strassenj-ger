@@ -45,7 +45,7 @@ const PRM = [null, DRIVE_P, WALK_P];   // Modus 1 = Fahrzeug, 2 = zu Fuss
 const CELLM = 50;
 const ALG = 2;           // Version der Berechnung (für den Cache)
 
-const COL_DRIVE = '#00e5ff', COL_WALK = '#b6ff3b';
+const COL_DRIVE = '#4ea8ff', COL_WALK = '#7fcf5a';
 
 // ───────────────────────── Zustand ─────────────────────────
 let cfg = loadCfg();
@@ -496,7 +496,7 @@ async function getRegion(lon, lat, radius) {
   if (REGION && REGION.sig === sig && REGION.n === P.n && REGION.hide === HIDE.length) return REGION;
   const rows = new Map();
   for (let i = 0; i < keys.length; i++) {
-    if (keys.length > 1) toast(`🌍 Strassen laden … ${i + 1}/${keys.length}`, 20000);
+    if (keys.length > 1) toast(`Strassen laden … ${i + 1}/${keys.length}`, 20000);
     for (const w of await osmTile(keys[i])) rows.set(w[0], w);
   }
   if (keys.length > 1) $('toast').classList.add('hidden');
@@ -748,9 +748,9 @@ async function initMap() {
   map.addLayer({ id: 'driven', type: 'line', source: 'driven', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': col, 'line-width': w(0.9, 1.8, 3.6, 9) } }, before);
   map.addLayer({ id: 'target-line', type: 'line', source: 'target', filter: ['==', ['geometry-type'], 'LineString'],
-    layout: { 'line-cap': 'round' }, paint: { 'line-color': '#ff3df2', 'line-width': w(3, 5, 9, 16), 'line-opacity': 0.85, 'line-dasharray': [1.5, 1] } });
+    layout: { 'line-cap': 'round' }, paint: { 'line-color': '#f59e0b', 'line-width': w(3, 5, 9, 16), 'line-opacity': 0.85, 'line-dasharray': [1.5, 1] } });
   map.addLayer({ id: 'target-pt', type: 'circle', source: 'target', filter: ['==', ['geometry-type'], 'Point'],
-    paint: { 'circle-radius': 9, 'circle-color': '#ff3df2', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
+    paint: { 'circle-radius': 9, 'circle-color': '#f59e0b', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
 
   map.addSource('tracks', { type: 'geojson', data: empty(), tolerance: 0.6 });
   map.addSource('live', { type: 'geojson', data: empty() });
@@ -764,9 +764,9 @@ async function initMap() {
   map.addLayer({ id: 'route-casing', type: 'line', source: 'route', filter: ['==', ['geometry-type'], 'LineString'],
     layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2a0a2a', 'line-width': w(4, 6, 10, 18), 'line-opacity': 0.8 } });
   map.addLayer({ id: 'route', type: 'line', source: 'route', filter: ['==', ['geometry-type'], 'LineString'],
-    layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ff3df2', 'line-width': w(2, 3.5, 6, 11) } });
+    layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#f59e0b', 'line-width': w(2, 3.5, 6, 11) } });
   map.addLayer({ id: 'route-stops', type: 'circle', source: 'route', filter: ['==', ['geometry-type'], 'Point'],
-    paint: { 'circle-radius': 6, 'circle-color': '#fff', 'circle-stroke-color': '#ff3df2', 'circle-stroke-width': 3 } });
+    paint: { 'circle-radius': 6, 'circle-color': '#fff', 'circle-stroke-color': '#f59e0b', 'circle-stroke-width': 3 } });
   // Länder- & Städtekarte
   map.addSource('countries', { type: 'geojson', data: empty(), tolerance: 1 });
   map.addSource('cities', { type: 'geojson', data: empty() });
@@ -784,9 +784,9 @@ async function initMap() {
   map.addLayer({ id: 'tt', type: 'line', source: 'tt', layout: { 'line-cap': 'round', 'line-join': 'round', visibility: 'none' },
     paint: { 'line-color': col, 'line-width': w(1.2, 2, 3.6, 9) } });
   map.addLayer({ id: 'tt-head', type: 'circle', source: 'tthead', layout: { visibility: 'none' },
-    paint: { 'circle-radius': 8, 'circle-color': '#ff3df2', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+    paint: { 'circle-radius': 8, 'circle-color': '#f59e0b', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
   map.addLayer({ id: 'sel-casing', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': w(4, 6, 9, 16), 'line-opacity': 0.9 } });
-  map.addLayer({ id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'c'], ['match', ['get', 'm'], 2, COL_WALK, '#ff3df2']], 'line-width': w(2, 3.5, 6, 11) } });
+  map.addLayer({ id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'c'], ['match', ['get', 'm'], 2, COL_WALK, '#f59e0b']], 'line-width': w(2, 3.5, 6, 11) } });
   map.on('click', 'cities-pt', e => {
     const f = e.features[0]; if (!f) return;
     new maplibregl.Popup({ closeButton: false }).setLngLat(f.geometry.coordinates).setHTML(`<b>${esc(f.properties.n)}</b><br>${km(f.properties.e * 1000)} km erkundet`).addTo(map);
@@ -849,7 +849,7 @@ function onMapClick(e) {
     const name = R.names[R.wayName[w]] || CLASS_LABEL[R.wayClass[w]];
     const f = CF[c];
     const how = CM[c] & 1 ? (CM[c] & 2 ? '🚗🚶' : '🚗') : '🚶';
-    const status = f ? `<span class="ok">${how} Erkundet am ${new Date(f).toLocaleDateString('de-CH')}</span>` : '<span style="color:#ffb300">Noch nicht erkundet</span>';
+    const status = f ? `<span class="ok">${how} Erkundet am ${new Date(f).toLocaleDateString('de-CH')}</span>` : '<span style="color:#e0b04a">Noch nicht erkundet</span>';
     dest = [uy((R.SAY[s] + R.SBY[s]) / 2), ux((R.SAX[s] + R.SBX[s]) / 2)];
     html = `<b>${esc(name)}</b><br><span style="color:#8a93a3">${CLASS_LABEL[R.wayClass[w]]}</span><br>${status}`;
   } else {
@@ -1092,7 +1092,7 @@ async function startExplore(next) {
 
 function showTarget() {
   const t = findTarget(explore.origin[0], explore.origin[1]);
-  if (!t) { toast('Keine unerkundete Strasse in der Nähe gefunden 🎉'); return; }
+  if (!t) { toast('Keine unerkundete Strasse in der Nähe'); return; }
   explore.excludeWays.add(t.w);
   const name = R.names[R.wayName[t.w]];
   if (name) explore.excludeNames.add(name);
@@ -1458,7 +1458,7 @@ async function requestWake() {
   try {
     if ('wakeLock' in navigator) { drive.wake = await navigator.wakeLock.request('screen'); return; }
   } catch {}
-  toast('Bildschirm bleibt evtl. nicht an – ggf. automatische Sperre ausschalten', 5000);
+  toast('Bildschirm bleibt evtl. nicht an', 5000);
 }
 
 function onDrivePos(pos) {
@@ -1508,7 +1508,7 @@ function onDrivePos(pos) {
       const now = Date.now();
       if ((gained || cells) && now - drive.lastRender > 3000) { drive.lastRender = now; if (gained) renderDriven(); renderHud(); }
       const name = firstNew >= 0 && R.names[R.wayName[R.chunkWay[firstNew]]];
-      if (name && now - drive.lastNameT > 5000) { drive.lastNameT = now; toast(`✦ Neu: ${name}`, 2500); }
+      if (name && now - drive.lastNameT > 5000) { drive.lastNameT = now; toast(`Neu: ${name}`, 2500); }
     }
     drive.last = { t, lat, lon };
     if (Date.now() - (drive.lastLive || 0) > 3000) { drive.lastLive = Date.now(); renderLive(); }
@@ -1556,7 +1556,7 @@ let lastCov = null;
 function renderHud() {
   const st = zhActive() ? (lastCov = coverageStats()) : lastCov || { driven: 0 }, ws = worldStats(), lv = level(ws.total);
   $('hudKm').textContent = km(ws.total);
-  $('hudLvl').textContent = `LVL ${lv.L}`;
+  $('hudLvl').textContent = `Level ${lv.L}`;
   $('hudRank').textContent = lv.rank;
   $('hudXp').style.width = `${Math.min(100, 100 * lv.frac)}%`;
   $('hudCountries').textContent = nf0.format(ws.countries);
@@ -1587,44 +1587,42 @@ function renderOverview() {
   }
   const tile = (v, unit, l, cls = '') => `<div class="tile ${cls}"><div class="v">${v}${unit ? `<small>${unit}</small>` : ''}</div><div class="l">${l}</div></div>`;
   let h = `<div class="hero">
-    <div class="hero-top"><span class="lvl">LVL ${lv.L}</span><span class="rank">${lv.rank}</span><span class="hero-next">noch ${km(Math.max(0, lv.next) * 1000)} km bis LVL ${lv.L + 1}${lv.nextRank ? ` · „${lv.nextRank[1]}“ ab LVL ${lv.nextRank[0]} (${km(lv.nextRank[2] * 1000)} km)` : ''}</span></div>
+    <div class="hero-top"><span class="lvl">Level ${lv.L}</span><span class="rank">· ${lv.rank}</span><span class="hero-next">noch ${km(Math.max(0, lv.next) * 1000)} km</span></div>
     <div class="hero-num">${km(ws.total)}<small>km erkundet</small></div>
     <div class="xp"><div class="xp-fill" style="width:${Math.min(100, 100 * lv.frac)}%"></div></div>
     <div class="hero-split">
-      <div class="split drive"><b>🚗 ${km(ws.drive)} km</b><span>gefahren</span></div>
-      <div class="split walk"><b>🚶 ${km(ws.walk)} km</b><span>zu Fuss</span></div>
-      <div class="split"><b>🌍 ${nf0.format(ws.countries)}</b><span>${ws.countries === 1 ? 'Land' : 'Länder'}</span></div>
+      <div class="split drive"><b>${km(ws.drive)} km</b><span>gefahren</span></div>
+      <div class="split walk"><b>${km(ws.walk)} km</b><span>zu Fuss</span></div>
+      <div class="split"><b>${nf0.format(ws.countries)}</b><span>${ws.countries === 1 ? 'Land' : 'Länder'}</span></div>
     </div>
   </div>`;
   h += '<div class="tiles">';
-  h += tile(`+${km(ws.week)}`, 'km', 'neu erkundet (7 Tage)');
-  h += tile(`+${km(ws.month)}`, 'km', 'neu erkundet (30 Tage)');
-  if (cfg.region && st) h += tile(`${pct(st.driven, R.totalLen)}`, '%', `Kanton Zürich · ${km(st.driven)} von ${km(R.totalLen)} km Strassen${st.walked >= 100 ? ` (${km(st.walked)} km nur zu Fuss)` : ''}`, 'big');
-  if (cfg.region && st && R.outerLen > 0) h += tile(`${pct(st.drivenOuter, R.outerLen)}`, '%', `Umgebung (10 km um ZH) · ${km(st.drivenOuter)} von ${km(R.outerLen)} km`, 'big outer');
-  h += tile(km(dist), 'km', `gefahren · ${nf0.format(nDrive)} ${nDrive === 1 ? 'Fahrt' : 'Fahrten'}`, 'drive');
-  h += tile(km(walkDist), 'km', `gelaufen · ${nf0.format(nWalk)} ${nWalk === 1 ? 'Spaziergang' : 'Spaziergänge'}`, 'walk');
+  h += tile(`+${km(ws.week)}`, 'km', 'letzte 7 Tage');
+  h += tile(`+${km(ws.month)}`, 'km', 'letzte 30 Tage');
+  if (cfg.region && st) h += tile(`${pct(st.driven, R.totalLen)}`, '%', `Kanton Zürich · ${km(st.driven)} von ${km(R.totalLen)} km`, 'big');
+  if (cfg.region && st && R.outerLen > 0) h += tile(`${pct(st.drivenOuter, R.outerLen)}`, '%', `Umgebung ZH · ${km(st.drivenOuter)} von ${km(R.outerLen)} km`, 'big outer');
+  h += tile(km(dist), 'km', `${nf0.format(nDrive)} ${nDrive === 1 ? 'Fahrt' : 'Fahrten'}`, 'drive');
+  h += tile(km(walkDist), 'km', `${nf0.format(nWalk)} ${nWalk === 1 ? 'Spaziergang' : 'Spaziergänge'}`, 'walk');
   h += tile(dur(moving), '', 'Fahrzeit', 'drive');
   h += tile(dur(walkTime), '', 'Gehzeit', 'walk');
   h += tile(km(longest), 'km', 'längste Fahrt');
-  h += tile(nf0.format(top * 3.6), 'km/h', 'Höchstgeschw. (GPS)');
-  h += tile(`🚗 ${km(car)}`, 'km', 'Auto');
-  h += tile(`🏍️ ${km(moto)}`, 'km', 'Motorrad');
+  h += tile(nf0.format(top * 3.6), 'km/h', 'Höchstgeschw.');
+  if (moto >= 100) { h += tile(km(car), 'km', 'Auto'); h += tile(km(moto), 'km', 'Motorrad'); }
   h += '</div>';
 
-  h += '<h3>Top-Länder</h3>';
+  h += '<h3>Länder</h3>';
   if (!COUNTRIES) { h += '<div class="empty">Länder werden geladen …</div>'; loadCountries().then(() => { WB = null; renderTracks(); renderHud(); renderStats(); }); }
   else if (!WORLD?.countries.length) h += '<div class="empty">Noch nichts erkundet.</div>';
   else {
     const maxC = Math.max(1, WORLD.countries[0].explored);
     for (const c of WORLD.countries.slice(0, 3)) {
-      h += `<div class="cls"><div class="cls-top"><span>${flag(c.code)} ${esc(c.name)}</span><span><b>${km(c.explored)} km</b> erkundet</span></div>
-        <div class="bar"><div class="bar-fill" style="width:${100 * c.explored / maxC}%"></div></div>
-        <div class="cls-sub">${[c.drive >= 50 && `🚗 ${km(c.drive)} km`, c.walk >= 50 && `🚶 ${km(c.walk)} km`].filter(Boolean).join(' · ')} unterwegs · ${c.trips.size} ${c.trips.size === 1 ? 'Tour' : 'Touren'}</div></div>`;
+      h += `<div class="cls"><div class="cls-top"><span>${flag(c.code)} ${esc(c.name)}</span><span><b>${km(c.explored)} km</b></span></div>
+        <div class="bar"><div class="bar-fill" style="width:${100 * c.explored / maxC}%"></div></div></div>`;
     }
   }
-  h += '<div class="row"><button class="btn" data-tab="places" style="flex:1">🌍 Alle Orte</button><button class="btn" id="showAll" style="flex:1">🗺️ Karte</button><button class="btn" id="openTT" style="flex:1">⏪ Zeitreise</button></div>';
+  h += '<div class="row"><button class="btn" data-tab="places" style="flex:1">Alle Länder</button><button class="btn" id="showAll" style="flex:1">Karte</button><button class="btn" id="openTT" style="flex:1">Zeitreise</button></div>';
 
-  h += '<h3>Neu erkundet pro Woche (km)</h3><div class="weeks">';
+  h += '<h3>Pro Woche (km neu)</h3><div class="weeks">';
   const maxW = Math.max(1, ...ws.weeks);
   for (let i = 0; i < 12; i++) {
     const d = new Date(ws.w0 + i * 7 * 864e5);
@@ -1642,7 +1640,7 @@ function renderOverview() {
   }
 
   h += '<h3>Touren</h3>';
-  if (!trips.length) h += '<div class="empty">Noch keine Touren. Richte Overland ein oder importiere GPX-Dateien.</div>';
+  if (!trips.length) h += '<div class="empty">Noch keine Touren.</div>';
   for (const tr of trips.slice().reverse().slice(0, 150)) {
     const walk = tr.mode === 2, moto = !walk && tagFor(tr) === 'moto';
     const icon = walk ? '🚶' : moto ? '🏍️' : '🚗';
@@ -1754,7 +1752,7 @@ async function ingest(b) {
   if (!$('panel-stats').classList.contains('hidden')) renderStats();
   renderDataInfo();
   const gained = WORLD.total - before;
-  if (gained >= 50) toast(`✦ +${km(gained)} km neu erkundet!`, 5000);
+  if (gained >= 50) toast(`+${km(gained)} km neu`, 5000);
   SEGS = null; scheduleFog(); if (cfg.layer === 'countries') renderCountryLayer();
   setTimeout(checkBadges, 6000);
   return newly;
@@ -1820,7 +1818,7 @@ async function migrateUploads() {
   }
   await idb.set('pendingUp', q);
   await idb.set('upMig', 1);
-  if (found) { toast(`☁️ ${nf0.format(found)} Punkte alter Live-Touren werden hochgeladen`, 4000); flushUploads(); }
+  if (found) { toast(`${nf0.format(found)} Punkte werden hochgeladen`, 4000); flushUploads(); }
 }
 
 // ── Touren ausblenden (synchronisiert über die Fahrzeug-Tags, negativer Schlüssel) ──
@@ -1940,7 +1938,7 @@ function routeToPoints(leg, rt, b) {
 // Datei mit allen Punkten (+ Fahrzeug-Zuordnungen), gzip-komprimiert wenn der Browser es kann.
 async function renderBackupInfo() {
   const last = await idb.get('lastBackup');
-  $('backupInfo').textContent = last ? `Letztes Backup: ${new Date(last).toLocaleString('de-CH')} (${ago(last)})` : 'Noch kein Backup gespeichert.';
+  $('backupInfo').textContent = last ? `Letztes Backup: ${ago(last)}` : 'Noch kein Backup';
 }
 
 async function saveBackup() {
@@ -1974,7 +1972,7 @@ async function saveBackup() {
     }
     await idb.set('lastBackup', Date.now());
     renderBackupInfo();
-    toast(`💾 Backup gespeichert · ${nf0.format(P.n)} Punkte · ${nf1.format(blob.size / 1e6)} MB`, 5000);
+    toast(`Backup gespeichert (${nf1.format(blob.size / 1e6)} MB)`, 5000);
   } finally { setLoading(null); }
 }
 
@@ -2096,7 +2094,7 @@ async function fillGaps() {
       const wait = 1100 - (Date.now() - last);
       if (wait > 0) await new Promise(r => setTimeout(r, wait)); // Routendienst: max. ~1 Anfrage/s
       last = Date.now();
-      if (todo.length > 3) toast(`🧩 Lücken in der Aufzeichnung füllen … ${k + 1}/${todo.length}`, 1500);
+      if (todo.length > 3) toast(`Lücken füllen … ${k + 1}/${todo.length}`, 1500);
       const rt = await routeGap(todo[k]);
       if (rt.why === 'error') continue;  // Netzfehler → später nochmal versuchen
       done.add(todo[k].t0);
@@ -2108,7 +2106,7 @@ async function fillGaps() {
     const key = await idb.addBatch(b);
     await ingest(b);
     queueUpload(key, b);
-    toast(`🧩 ${ok} ${ok === 1 ? 'Lücke' : 'Lücken'} gefüllt · ${km(dist)} km ergänzt`, 5000);
+    toast(`${ok} ${ok === 1 ? 'Lücke' : 'Lücken'} gefüllt (${km(dist)} km)`, 5000);
     if (gaps.length > todo.length) setTimeout(fillGaps, 3000);
   } finally { gapBusy = false; }
 }
@@ -2139,7 +2137,7 @@ async function importPhotos(file) {
   queueUpload(key, b);
   const skip = skipped.walk + skipped.gap + skipped.far + why.noroute + why.detour + why.slow + why.error;
   const msg = `${photos.length} Fotos · ${stays} Orte → ${ok} Fahrten (${km(dist)} km) rekonstruiert, ${skip} übersprungen`;
-  $('photoInfo').textContent = `${msg}. Übersprungen: ${skipped.walk} zu kurz, ${skipped.gap} zu lange Pause, ${skipped.far + why.detour} zu weit/Umweg, ${why.slow} zu schnell für Auto (Flug/Zug), ${why.noroute + why.error} ohne Route.`;
+  $('photoInfo').textContent = msg;
   toast(`${ok} Fahrten aus Fotos rekonstruiert`, 5000);
 }
 
@@ -2273,7 +2271,7 @@ async function checkBadges() {
   const up = st.filter(x => x.tier > (saved[x.b.id] || 0));
   if (up.length) {
     const x = up[0];
-    toast(`🏅 ${x.b.icon} ${x.b.name}${x.max > 1 ? ` · Stufe ${x.tier}` : ''} freigeschaltet!${up.length > 1 ? ` (+${up.length - 1})` : ''}`, 6000);
+    toast(`${x.b.icon} ${x.b.name}${x.max > 1 ? ` · Stufe ${x.tier}` : ''}${up.length > 1 ? ` (+${up.length - 1})` : ''}`, 5000);
   }
 }
 
@@ -2394,7 +2392,7 @@ function worldPopup(e) {
     for (const oy of [-d, 0, d]) for (const ox of [-d, 0, d]) if (WORLD.cells.seen.has(worldCell(lat + oy, lng + ox / Math.cos(lat * Math.PI / 180)))) seen = true;
   }
   const c = countryAt(lng, lat);
-  const html = `<b>${c ? `${flag(c.c)} ${esc(c.n)}` : 'Unbekanntes Gebiet'}</b><br>${seen ? '<span class="ok">Hier warst du schon</span>' : '<span style="color:#ffb300">Noch nicht erkundet</span>'}
+  const html = `<b>${c ? `${flag(c.c)} ${esc(c.n)}` : 'Unbekanntes Gebiet'}</b><br>${seen ? '<span class="ok">Hier warst du schon</span>' : '<span style="color:#e0b04a">Noch nicht erkundet</span>'}
     <br><a class="btn primary" style="margin-top:8px;padding:7px 10px" href="${navUrl(lat, lng)}" target="_blank" rel="noopener">Hierhin navigieren</a>`;
   new maplibregl.Popup({ closeButton: false, maxWidth: '260px' }).setLngLat(e.lngLat).setHTML(html).addTo(map);
 }
@@ -2493,11 +2491,11 @@ function openTrip(start) {
   const cell = (v, l) => `<div><b>${v}</b><span>${l}</span></div>`;
   $('tpStats').innerHTML = [cell(`${km(tr.dist)} km`, 'Strecke'), cell(`+${km(tr.newLen)} km`, 'neu erkundet'), cell(dur(tr.end - tr.start), 'Dauer'),
     cell(dur(tr.moving), walk ? 'Gehzeit' : 'Fahrzeit'), cell(`${nf0.format(avg)} km/h`, 'Ø Tempo'),
-    cell(tr.gps ? `${nf0.format(tr.top * 3.6)} km/h` : '–', 'max (GPS)'), cell(`${pauses}`, pauses === 1 ? `Pause · ${dur(pauseT * 1000)}` : `Pausen${pauses ? ` · ${dur(pauseT * 1000)}` : ''}`),
+    cell(tr.gps ? `${nf0.format(tr.top * 3.6)} km/h` : '–', 'max'), cell(`${pauses}`, pauses === 1 ? `Pause · ${dur(pauseT * 1000)}` : `Pausen${pauses ? ` · ${dur(pauseT * 1000)}` : ''}`),
     cell(synth ? `${km(synthD)} km` : '–', 'rekonstruiert')].join('');
   $('tpChart').innerHTML = speedChart(sp, tr);
   $('tpVeh').classList.toggle('hidden', walk);
-  $('tpVeh').textContent = tagFor(tr) === 'moto' ? '🏍️ → 🚗' : '🚗 → 🏍️';
+  $('tpVeh').textContent = tagFor(tr) === 'moto' ? 'War Auto' : 'War Motorrad';
   $('tpSynth').classList.toggle('hidden', !synth);
   clearLimMarkers();
   $('tpLimit').innerHTML = '';
@@ -2536,7 +2534,7 @@ async function removeSynth(tr) {
   for (const [x, y] of ranges) await hideRange(x, y, true);
   closeTrip();
   await rebuildAll();
-  toast(`🧩 ${ranges.length} rekonstruierte ${ranges.length === 1 ? 'Teilstrecke' : 'Teilstrecken'} entfernt`, 4000);
+  toast(`${ranges.length} ${ranges.length === 1 ? 'Teilstrecke' : 'Teilstrecken'} entfernt`, 4000);
 }
 
 // ───────────────────────── Tempo vs. Limit ─────────────────────────
@@ -2549,7 +2547,7 @@ const LIM_ZONE = {
   GR: [50, 90, 130, 110], NL: [50, 80, 100, 100], BE: [50, 90, 120, 120], LU: [50, 90, 130, 90], DK: [50, 80, 130, 80],
   XK: [50, 80, 130, 100], BG: [50, 90, 140, 120], RO: [50, 90, 130, 100], TR: [50, 90, 120, 110], SE: [50, 70, 110, 90], NO: [50, 80, 110, 90],
 };
-const LIM_COL = ['#3dffa8', '#ffd23d', '#ff8a3d', '#ff3d5a'], LIM_UNK = '#7d8799';
+const LIM_COL = ['#5cc46a', '#e8c547', '#f0903e', '#e5484d'], LIM_UNK = '#6b7280';
 let limMarkers = [];
 
 // OSM-maxspeed lesen → km/h, 0 = unbegrenzt, undefined = nichts Brauchbares
@@ -2639,7 +2637,7 @@ async function tripLimits(tr, idx, onProgress) {
   if (hit && hit.v === LIM_V) return hit;
   const V = [];
   for (let k = 0; k < idx.length; k++) { const i = idx[k]; if (spd[i] >= 0 && !isSynth(acc[i], spd[i]) && !(acc[i] > 50)) V.push(k); }
-  if (V.length < 10) throw new Error('Diese Tour hat kein GPS-Tempo (Import oder rekonstruiert).');
+  if (V.length < 10) throw new Error('Kein GPS-Tempo für diese Tour.');
   const i0 = idx[V[0]], lat0 = lat[i0], lon0 = lon[i0], kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 111320;
   const X = V.map(k => (lon[idx[k]] - lon0) * kx), Y = V.map(k => (lat[idx[k]] - lat0) * ky);
   const keep = rdp(X, Y, 12);
@@ -2781,11 +2779,11 @@ function fineFor(cc, v, lim, hw) {
 const money = (cur, v) => `${cur} ${nf0.format(v)}`;
 function fineLabel(f) {
   if (!f) return '';
-  if (f.raser) return '☠️ Raser';
+  if (f.raser) return 'Raser';
   const p = [];
   if (f.amt) p.push(money(f.cur, f.amt));
-  if (f.fs) p.push('🪪 weg');
-  else if (f.anz && !f.amt) p.push('⚖️ Anzeige');
+  if (f.fs) p.push('Ausweis weg');
+  else if (f.anz && !f.amt) p.push('Anzeige');
   return p.join(' · ');
 }
 function limBucket(v, l) {
@@ -2863,7 +2861,7 @@ function limitChart(tr, idx, L) {
   return `<svg viewBox="0 0 300 ${H}" preserveAspectRatio="none" class="limchart">
     <path d="${lp}" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="1.4" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>
     <g stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke">${sp}</g></svg>
-    <div class="chart-l"><span><b style="color:${LIM_COL[0]}">━</b> dein Tempo &nbsp;<b>┅</b> Limit</span><span>max ${nf0.format(Math.max(...vmax))} km/h</span></div>`;
+    <div class="chart-l"><span>— Tempo &nbsp;┅ Limit</span><span>max ${nf0.format(Math.max(...vmax))} km/h</span></div>`;
 }
 function clearLimMarkers() { for (const m of limMarkers) m.remove(); limMarkers = []; }
 function limitMapData(tr, idx, L) {
@@ -2882,9 +2880,9 @@ function limitMapData(tr, idx, L) {
 }
 function renderLimits(tr, idx, L) {
   const A = limitAnalysis(idx, L), box = $('tpLimit');
-  if (!A.known) { box.innerHTML = `<div class="lim-head">🚦 Tempo vs. Limit</div><p class="hint">Für diese Strecke kennt OpenStreetMap keine Tempolimits.</p>`; return; }
-  const pct = j => 100 * A.buckets[j] / A.known, lbl = ['im Limit', 'bis +10', '+10 bis +20', 'über +20'];
-  const obey = pct(0), mood = obey >= 95 ? 'Heiligenschein 😇' : obey >= 80 ? 'Meistens brav' : obey >= 60 ? 'Bleifuss light' : obey >= 40 ? 'Der Radar kennt dich' : 'Organspender in spe ☠️';
+  if (!A.known) { box.innerHTML = `<div class="lim-head">Tempo vs. Limit</div><p class="hint">Keine Limits bekannt.</p>`; return; }
+  const pct = j => 100 * A.buckets[j] / A.known, lbl = ['im Limit', '+10', '+20', 'mehr'];
+  const obey = pct(0);
   const top = [];
   for (const e of A.events) {
     if (top.length >= 3) break;
@@ -2898,23 +2896,22 @@ function renderLimits(tr, idx, L) {
     return `<button class="sin" data-lk="${e.k}"><span class="sign">${e.lim}</span><span class="sin-m"><b>${nf0.format(e.v)} km/h</b> <em>+${nf0.format(e.max)}</em><small>${esc(nm)} · ${timeFmt.format(P.t[i])}${e.est ? ' · Limit geschätzt' : ''}</small></span><span class="fine">${fine}</span></button>`;
   }).join('');
   const groups = [...A.byCc].filter(([, g]) => g.amt > 0), one = A.byCc.size === 1 ? [...A.byCc.keys()][0] : null;
-  const extras = [A.fs ? `<b>${A.fs}× Führerschein weg</b>` : '', A.anz ? `<b>${A.anz} Anzeige${A.anz > 1 ? 'n' : ''}</b>` : '', A.raser ? `davon ${A.raser}× Rasertatbestand ☠️` : ''].filter(Boolean);
+  const extras = [A.fs ? `<b>${A.fs}× Ausweis weg</b>` : '', A.anz ? `<b>${A.anz}× Anzeige</b>` : ''].filter(Boolean);
   let fineLine;
   if (groups.length || extras.length) {
     const amounts = groups.map(([cc, g]) => `${groups.length > 1 ? flag(cc) + ' ' : ''}<b>${money(g.cur, g.amt)}</b>`).join(' · ');
-    const intro = one && FINE_LAND[one] ? `Nach ${FINE_LAND[one]} Tarif ${flag(one)} wären das ca.` : 'Nach Landestarif wären das ca.';
-    fineLine = `<div class="fine-sum">💸 ${intro} ${[amounts, ...extras].filter(Boolean).join(' + ')}.</div>`;
-  } else if (A.noTab.size && A.events.length) fineLine = `<div class="fine-sum">🤷 Für ${[...A.noTab].map(flag).join(' ')} ist kein Bussenkatalog hinterlegt – geschwiegen wird trotzdem nicht.</div>`;
-  else fineLine = `<div class="fine-sum">😇 Keine Busse – der Staat verdient heute nichts an dir.</div>`;
+    fineLine = `<div class="fine-sum">Bussen${one ? ` ${flag(one)}` : ''}: ${[amounts, ...extras].filter(Boolean).join(' + ')}</div>`;
+  } else if (A.noTab.size && A.events.length) fineLine = `<div class="fine-sum">Bussen: kein Tarif für ${[...A.noTab].map(flag).join(' ')}</div>`;
+  else fineLine = `<div class="fine-sum">Keine Bussen</div>`;
   if (A.noTab.size && (groups.length || extras.length)) fineLine += `<p class="hint">Ohne Tarif: ${[...A.noTab].map(flag).join(' ')}</p>`;
-  box.innerHTML = `<div class="lim-head">🚦 Tempo vs. Limit <span class="muted">· ${mood}</span></div>
-    <div class="lim-big" style="--lc:${LIM_COL[obey >= 80 ? 0 : obey >= 60 ? 1 : obey >= 40 ? 2 : 3]}"><b>${nf0.format(obey)} %</b><span>der Zeit im Limit</span></div>
+  box.innerHTML = `<div class="lim-head">Tempo vs. Limit</div>
+    <div class="lim-big" style="--lc:${LIM_COL[obey >= 80 ? 0 : obey >= 60 ? 1 : obey >= 40 ? 2 : 3]}"><b>${nf0.format(obey)} %</b><span>im Limit</span></div>
     <div class="lbar">${A.buckets.map((b, j) => `<i style="width:${pct(j)}%;background:${LIM_COL[j]}"></i>`).join('')}</div>
     <div class="lleg">${lbl.map((l, j) => `<span><i style="background:${LIM_COL[j]}"></i>${l} ${nf0.format(pct(j))} %</span>`).join('')}</div>
     ${limitChart(tr, idx, L)}
     ${sins ? `<div class="lim-sub">Schlimmste Stellen</div>${sins}` : ''}
     ${fineLine}
-    <p class="hint">Limit bekannt für ${nf0.format(100 * A.known / Math.max(1, A.tot))} % der Fahrzeit (OpenStreetMap, teils aus Strassentyp geschätzt). Bussen: Spass-Rechnung nach dem Bussgeldkatalog des jeweiligen Landes (ca., Pkw, Ersttäter, Toleranz abgezogen), GPS-Tempo – keine Rechtsberatung.</p>`;
+    <p class="hint">Limits: OpenStreetMap · Bussen ca.</p>`;
   if (!mapReady || selTrip !== tr) return;
   map.getSource('sel').setData(limitMapData(tr, idx, L));
   clearLimMarkers();
@@ -2932,13 +2929,13 @@ async function showLimits(tr, idx, fetchIt) {
   const hit = await idb.get(limKey(tr, idx));
   if (selTrip !== tr) return;
   if (hit && hit.v === LIM_V) return renderLimits(tr, idx, hit);
-  if (!fetchIt) { box.innerHTML = `<button class="btn lim-go" id="limGo">🚦 Tempo vs. Limit prüfen</button>`; return; }
-  box.innerHTML = `<div class="lim-head">🚦 Tempolimits laden …</div>`;
+  if (!fetchIt) { box.innerHTML = `<button class="btn lim-go" id="limGo">Tempo vs. Limit</button>`; return; }
+  box.innerHTML = `<div class="lim-head">Lade Limits …</div>`;
   try {
-    const L = await tripLimits(tr, idx, (c, n) => { if (selTrip === tr) box.innerHTML = `<div class="lim-head">🚦 Tempolimits laden … ${c + 1}/${n}</div>`; });
+    const L = await tripLimits(tr, idx, (c, n) => { if (selTrip === tr) box.innerHTML = `<div class="lim-head">Lade Limits … ${c + 1}/${n}</div>`; });
     if (selTrip === tr) renderLimits(tr, idx, L);
   } catch (e) {
-    if (selTrip === tr) box.innerHTML = `<p class="hint">⚠️ ${esc(e.message)}</p><button class="btn lim-go" id="limGo">Nochmal versuchen</button>`;
+    if (selTrip === tr) box.innerHTML = `<p class="hint">${esc(e.message)}</p><button class="btn lim-go" id="limGo">Nochmal</button>`;
   }
 }
 
@@ -2973,35 +2970,33 @@ function renderYear() {
   const Y = yearStats(reviewYear), mx = Math.max(1, ...Y.months);
   const MON = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
   let h = `<div class="chips">${all.map(y => `<button class="chip${y === reviewYear ? ' on' : ''}" data-year="${y}">${y}</button>`).join('')}</div>`;
-  h += `<div class="hero year"><div class="hero-top"><span class="lvl">${Y.y}</span><span class="rank">Dein Jahr</span></div>
-    <div class="hero-num">${km(Y.total)}<small>km neu erkundet</small></div>
-    <div class="hero-split"><div class="split"><b>🌍 ${Y.countries.length}</b><span>${Y.countries.length === 1 ? 'Land' : 'Länder'}</span></div>
-    <div class="split"><b>📆 ${Y.activeDays}</b><span>Entdeckertage</span></div><div class="split"><b>🧭 ${Y.trips.length}</b><span>Touren</span></div></div></div>`;
-  h += '<h3>Neu erkundet pro Monat</h3><div class="weeks">';
+  h += `<div class="hero"><div class="hero-num">${km(Y.total)}<small>km neu in ${Y.y}</small></div>
+    <div class="hero-split"><div class="split"><b>${Y.countries.length}</b><span>${Y.countries.length === 1 ? 'Land' : 'Länder'}</span></div>
+    <div class="split"><b>${Y.activeDays}</b><span>Tage unterwegs</span></div><div class="split"><b>${Y.trips.length}</b><span>Touren</span></div></div></div>`;
+  h += '<h3>Pro Monat</h3><div class="weeks">';
   for (let m = 0; m < 12; m++) h += `<div class="week"><div class="wv">${Y.months[m] >= 1000 ? nf0.format(Y.months[m] / 1000) : ''}</div><div class="col" style="height:${80 * Y.months[m] / mx}%"></div><div class="wl">${MON[m]}</div></div>`;
   h += '</div><div class="tiles" style="margin-top:12px">';
   const tile = (v, unit, l, cls = '') => `<div class="tile ${cls}"><div class="v">${v}${unit ? `<small>${unit}</small>` : ''}</div><div class="l">${l}</div></div>`;
-  h += tile(km(Y.drive), 'km', `gefahren · ${Y.nDrive} Fahrten`, 'drive');
-  h += tile(km(Y.walk), 'km', `gelaufen · ${Y.nWalk} Spaziergänge`, 'walk');
+  h += tile(km(Y.drive), 'km', `${Y.nDrive} Fahrten`, 'drive');
+  h += tile(km(Y.walk), 'km', `${Y.nWalk} Spaziergänge`, 'walk');
   if (Y.longest) h += tile(km(Y.longest.dist), 'km', `längste Fahrt · ${new Date(Y.longest.start).toLocaleDateString('de-CH')}`);
   if (Y.bestDay) h += tile(`+${km(Y.bestDay[1])}`, 'km', `bester Tag · ${new Date(Y.bestDay[0] * 864e5 + TZ + 43200e3).toLocaleDateString('de-CH')}`);
-  if (Y.top) h += tile(nf0.format(Y.top * 3.6), 'km/h', 'Höchstgeschw. (GPS)');
-  h += tile(nf0.format(Y.firstTime.length), '', `${Y.firstTime.length === 1 ? 'Land' : 'Länder'} zum ersten Mal`);
+  if (Y.top) h += tile(nf0.format(Y.top * 3.6), 'km/h', 'Höchstgeschw.');
+  h += tile(nf0.format(Y.firstTime.length), '', `${Y.firstTime.length === 1 ? 'neues Land' : 'neue Länder'}`);
   h += '</div>';
   if (Y.countries.length) {
-    h += '<h3>Länder in diesem Jahr</h3><div class="flags">';
+    h += '<h3>Länder</h3><div class="flags">';
     for (const c of Y.countries) h += `<span class="flagchip${Y.firstTime.some(f => (f.code || f.name) === c.code) ? ' new' : ''}">${flag(c.code)} ${esc(c.name)} <small>${km(c.d)} km</small></span>`;
     h += '</div>';
   }
-  h += `<div class="row" style="margin-top:14px"><button class="btn primary" id="yrShare" style="flex:1">📤 Rückblick als Bild teilen</button><button class="btn" id="yrPlay">⏪ Abspielen</button></div>`;
+  h += `<div class="row" style="margin-top:14px"><button class="btn primary" id="yrShare" style="flex:1">Als Bild teilen</button><button class="btn" id="yrPlay">Abspielen</button></div>`;
   return h;
 }
 async function shareYear() {
   const Y = yearStats(reviewYear);
   const cv = document.createElement('canvas'); cv.width = 1080; cv.height = 1350;
   const g = cv.getContext('2d');
-  const bg = g.createLinearGradient(0, 0, 0, 1350); bg.addColorStop(0, '#0d1530'); bg.addColorStop(1, '#05070d');
-  g.fillStyle = bg; g.fillRect(0, 0, 1080, 1350);
+  g.fillStyle = '#111317'; g.fillRect(0, 0, 1080, 1350);
   // Karte des Jahres
   const segs = buildSegs().list.filter(s => s.t >= Y.a && s.t < Y.b);
   const box = [60, 250, 1020, 900];
@@ -3012,7 +3007,7 @@ async function shareYear() {
     const sc = Math.min((box[2] - box[0]) / Math.max(1e-4, (x1 - x0) * k), (box[3] - box[1]) / Math.max(1e-4, y1 - y0));
     const ox = (box[0] + box[2]) / 2 - (x0 + x1) / 2 * k * sc, oy = (box[1] + box[3]) / 2 + (y0 + y1) / 2 * sc;
     g.lineCap = 'round'; g.lineJoin = 'round';
-    for (const [w, a] of [[9, 0.18], [3, 1]]) {
+    for (const [w, a] of [[3, 1]]) {
       for (const m of [1, 2]) {
         g.strokeStyle = m === 2 ? COL_WALK : COL_DRIVE; g.globalAlpha = a; g.lineWidth = w; g.beginPath();
         for (const s of segs) { if (s.m !== m) continue; s.c.forEach((p, i) => { const X = ox + p[0] * k * sc, Yy = oy - p[1] * sc; if (i) g.lineTo(X, Yy); else g.moveTo(X, Yy); }); }
@@ -3021,16 +3016,16 @@ async function shareYear() {
     }
     g.globalAlpha = 1;
   }
-  g.fillStyle = '#fff'; g.font = '900 64px -apple-system, Helvetica, Arial, sans-serif';
-  g.fillText(`Mein Jahr ${Y.y}`, 60, 120);
-  g.fillStyle = '#00e5ff'; g.font = '800 34px -apple-system, Helvetica, Arial, sans-serif';
-  g.fillText('STRASSENJÄGER', 60, 175);
-  g.fillStyle = '#fff'; g.font = '900 120px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillStyle = '#e9eaec'; g.font = '700 60px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillText(`${Y.y}`, 60, 120);
+  g.fillStyle = '#8f959f'; g.font = '500 34px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillText('Strassenjäger', 60, 170);
+  g.fillStyle = '#e9eaec'; g.font = '700 110px -apple-system, Helvetica, Arial, sans-serif';
   g.fillText(`${km(Y.total)} km`, 60, 1050);
-  g.fillStyle = '#8b95a8'; g.font = '700 36px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillStyle = '#8f959f'; g.font = '500 36px -apple-system, Helvetica, Arial, sans-serif';
   g.fillText('neu erkundet', 60, 1100);
-  g.fillStyle = '#eef2f8'; g.font = '700 40px -apple-system, Helvetica, Arial, sans-serif';
-  g.fillText(`🌍 ${Y.countries.length} Länder   📆 ${Y.activeDays} Tage   🧭 ${Y.trips.length} Touren`, 60, 1180);
+  g.fillStyle = '#e9eaec'; g.font = '500 40px -apple-system, Helvetica, Arial, sans-serif';
+  g.fillText(`${Y.countries.length} Länder · ${Y.activeDays} Tage · ${Y.trips.length} Touren`, 60, 1180);
   g.font = '48px -apple-system, Helvetica, Arial, sans-serif';
   g.fillText(Y.countries.slice(0, 16).map(c => flag(c.code)).join(' '), 60, 1260);
   const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
@@ -3044,13 +3039,12 @@ function renderBadges() {
   if (!CITIES) { loadCities().then(() => { if (statsTab === 'badges') renderStats(); }); }
   const st = badgeState(badgeStats());
   const got = st.reduce((s, x) => s + x.tier, 0), all = st.reduce((s, x) => s + x.max, 0);
-  let h = `<div class="hero"><div class="hero-top"><span class="lvl">🏅</span><span class="rank">Abzeichen</span></div>
-    <div class="hero-num">${got}<small>von ${all} Stufen</small></div><div class="xp"><div class="xp-fill" style="width:${100 * got / all}%"></div></div></div><div class="badges">`;
+  let h = `<div class="hero"><div class="hero-num">${got}<small>von ${all}</small></div><div class="xp"><div class="xp-fill" style="width:${100 * got / all}%"></div></div></div><div class="badges">`;
   for (const x of st.sort((p, q) => (q.tier > 0) - (p.tier > 0) || q.frac - p.frac)) {
     const done = x.tier >= x.max;
     h += `<div class="badge${x.tier ? ' got' : ''}${done ? ' done' : ''}"><div class="b-icon">${x.b.icon}</div><div class="b-main">
       <div class="b-name">${esc(x.b.name)}${x.max > 1 ? ` <span class="b-tier">${'★'.repeat(x.tier)}${'☆'.repeat(x.max - x.tier)}</span>` : ''}</div>
-      <div class="b-desc">${done ? 'Alle Stufen geschafft' : `${fmtB(x.v, x.b)} / ${fmtB(x.next, x.b)}`} · ${esc(x.b.desc)}</div>
+      <div class="b-desc">${done ? esc(x.b.desc) : `${fmtB(x.v, x.b)} / ${fmtB(x.next, x.b)} · ${esc(x.b.desc)}`}</div>
       ${done ? '' : `<div class="bar"><div class="bar-fill" style="width:${Math.min(100, 100 * x.frac)}%"></div></div>`}</div></div>`;
   }
   return h + '</div>';
@@ -3061,15 +3055,15 @@ function renderPlaces() {
   const conts = continentsOf(cs), cv = cityVisits();
   let h = `<div class="tiles"><div class="tile"><div class="v">${cs.length}</div><div class="l">Länder</div></div>
     <div class="tile"><div class="v">${conts.size}<small>/ 7</small></div><div class="l">${[...conts].join(', ') || 'Kontinente'}</div></div>
-    <div class="tile big"><div class="v">${cv.length}</div><div class="l">Städte besucht (ab 15'000 Einw.)</div></div></div>`;
-  h += `<button class="btn" id="showCountriesMap" style="width:100%;margin-top:10px">🏳️ Länderkarte anzeigen</button>`;
+    <div class="tile big"><div class="v">${cv.length}</div><div class="l">Städte</div></div></div>`;
+  h += `<button class="btn" id="showCountriesMap" style="width:100%;margin-top:10px">Auf der Karte</button>`;
   h += '<h3>Länder</h3>';
   if (!cs.length) h += '<div class="empty">Noch nichts erkundet.</div>';
   const maxC = Math.max(1, cs[0]?.explored || 1);
   for (const c of cs) {
-    h += `<div class="cls" data-country="${esc(c.code || c.name)}"><div class="cls-top"><span>${flag(c.code)} ${esc(c.name)}</span><span><b>${km(c.explored)} km</b> erkundet</span></div>
+    h += `<div class="cls" data-country="${esc(c.code || c.name)}"><div class="cls-top"><span>${flag(c.code)} ${esc(c.name)}</span><span><b>${km(c.explored)} km</b></span></div>
       <div class="bar"><div class="bar-fill" style="width:${100 * c.explored / maxC}%"></div></div>
-      <div class="cls-sub">seit ${new Date(c.first).toLocaleDateString('de-CH', { month: 'short', year: 'numeric' })} · ${[c.drive >= 50 && `🚗 ${km(c.drive)} km`, c.walk >= 50 && `🚶 ${km(c.walk)} km`].filter(Boolean).join(' · ')} · ${c.trips.size} ${c.trips.size === 1 ? 'Tour' : 'Touren'}</div></div>`;
+      <div class="cls-sub">seit ${new Date(c.first).toLocaleDateString('de-CH', { month: 'short', year: 'numeric' })} · ${c.trips.size} ${c.trips.size === 1 ? 'Tour' : 'Touren'}</div></div>`;
   }
   h += '<h3>Städte</h3>';
   if (!cv.length) h += '<div class="empty">Noch keine Stadt besucht.</div>';
@@ -3078,7 +3072,7 @@ function renderPlaces() {
     const p = pcts[v.c.id];
     h += `<div class="city" data-city="${v.c.id}"><span class="c-name">${flag(v.c.iso)} ${esc(v.c.name)}</span>
       <span class="c-km">${km(v.m)} km</span>
-      ${p ? `<span class="c-pct">${nf1.format(p.pct)} %</span>` : `<button class="c-btn" data-citypct="${v.c.id}">% berechnen</button>`}</div>`;
+      ${p ? `<span class="c-pct">${nf1.format(p.pct)} %</span>` : `<button class="c-btn" data-citypct="${v.c.id}">%</button>`}</div>`;
   }
   return h;
 }
@@ -3099,7 +3093,7 @@ function overlandUrl() {
 }
 function fillSettings() {
   $('cfgUrl').value = cfg.url; $('cfgToken').value = cfg.token; $('cfgIngest').value = cfg.ingest;
-  $('overlandUrl').value = overlandUrl() || '(zuerst Worker-URL und Token speichern)';
+  $('overlandUrl').value = overlandUrl() || '';
   $('optGmApp').checked = cfg.gmApp; $('optMotorway').checked = cfg.motorway; $('optRegion').checked = cfg.region;
   renderBackupInfo();
   renderDataInfo();
@@ -3107,11 +3101,11 @@ function fillSettings() {
 }
 function renderHidden() {
   $('hiddenList').innerHTML = HIDE.length ? HIDE.map(([a, b]) => `<div class="hid"><span>${new Date(a).toLocaleString('de-CH', { dateStyle: 'short', timeStyle: 'short' })} – ${timeFmt.format(b)}${dayOf(a) !== dayOf(b) ? ` (${new Date(b).toLocaleDateString('de-CH')})` : ''}</span><button class="btn" data-unhide="${a}">Wiederherstellen</button></div>`).join('')
-    : '<p class="hint">Nichts ausgeblendet.</p>';
+    : '<p class="hint">Keine.</p>';
 }
 function renderDataInfo() {
   const last = P.n ? `, letzter ${new Date(P.t[P.n - 1]).toLocaleString('de-CH')}` : '';
-  $('dataInfo').textContent = `${nf0.format(P.n)} GPS-Punkte gespeichert${last}. Strassendaten vom ${R ? new Date(R.version).toLocaleDateString('de-CH') : '–'}.`;
+  $('dataInfo').textContent = `${nf0.format(P.n)} Punkte${last}`;
 }
 function randomToken() {
   const a = new Uint8Array(24); crypto.getRandomValues(a);
@@ -3150,7 +3144,7 @@ function bindUi() {
       const c = CITIES.list[+pb.dataset.citypct]; pb.textContent = '…'; pb.disabled = true;
       const v = await cityPct(c);
       placesPct = (await idb.get('cityPct')) || {};
-      if (v) { pb.outerHTML = `<span class="c-pct">${nf1.format(v.pct)} %</span>`; toast(`${c.name}: ${nf1.format(v.pct)} % der Strassen erkundet (${km(v.got)} von ${km(v.tot)} km)`, 5000); }
+      if (v) { pb.outerHTML = `<span class="c-pct">${nf1.format(v.pct)} %</span>`; toast(`${c.name}: ${nf1.format(v.pct)} %`, 5000); }
       else pb.textContent = 'nochmal';
       return;
     }
@@ -3199,10 +3193,10 @@ function bindUi() {
     $('cfgStatus').textContent = 'Teste Verbindung …';
     try {
       const r = await api('/api/ping');
-      const ing = cfg.ingest && !r.ingest ? ' <span class="err">Overland-Token ist im Worker noch nicht als INGEST_TOKEN hinterlegt.</span>' : '';
-      $('cfgStatus').innerHTML = `<span class="ok">✓ Verbunden – ${nf0.format(r.count)} Punkte auf dem Server.</span>${ing}`;
+      const ing = cfg.ingest && !r.ingest ? ' <span class="err">INGEST_TOKEN fehlt im Worker.</span>' : '';
+      $('cfgStatus').innerHTML = `<span class="ok">Verbunden (${nf0.format(r.count)} Punkte)</span>${ing}`;
       sync(true);
-    } catch (e) { $('cfgStatus').innerHTML = `<span class="err">✗ ${esc(e.message)}</span>`; }
+    } catch (e) { $('cfgStatus').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
   });
   $('syncNow').addEventListener('click', () => sync(true));
   $('copyOverland').addEventListener('click', async () => {
@@ -3277,7 +3271,7 @@ async function main() {
   loadCountries().then(() => { WB = null; renderTracks(); renderHud(); if (!$('panel-stats').classList.contains('hidden')) renderStats(); });
   setLoading(null);
   if (cfg.layer && cfg.layer !== 'normal') setLayerMode(cfg.layer);
-  if (!cfg.url) toast('Tipp: Empfänger unter ⚙ Optionen einrichten', 5000);
+  if (!cfg.url) toast('Empfänger unter Optionen einrichten', 5000);
   const lost = await idb.get('liveBuf');
   if (lost?.t?.length) {
     await idb.set('liveBuf', null);
@@ -3290,7 +3284,7 @@ async function main() {
   setTimeout(fillGaps, 3000);
   setTimeout(async () => {
     const last = await idb.get('lastBackup');
-    if (P.n > 1000 && (!last || Date.now() - last > 30 * 864e5)) toast('💾 Tipp: unter ⚙ Optionen ein Backup speichern', 5000);
+    if (P.n > 1000 && (!last || Date.now() - last > 30 * 864e5)) toast('Mal wieder ein Backup machen (Optionen)', 5000);
   }, 8000);
   setInterval(() => { if (document.visibilityState === 'visible') { renderHud(); if (Date.now() - lastSync > 5 * 60e3) sync(false); } }, 60e3);
 }
